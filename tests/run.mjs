@@ -161,6 +161,39 @@ ok(typeof parseFract('[main_parameters]\nN 10;\n').main_parameters === 'object',
 }
 ok(typeof importMandelbulber === 'function', 'importer loads (the template has no importFract, so the app hides the button)');
 
+section('iris gradients');
+{
+  const Gm = await imp('core/engine/gradients.js');
+  const { GRADIENTS, IRIS_GRADIENT, IMPORTED_GRADIENT, CUSTOM_GRADIENT, RANDOM_GRADIENTS, encodeIrisLut, decodeIrisLut, buildGradientLUT, gradientSpec } = Gm;
+  ok(IRIS_GRADIENT === GRADIENTS.length - 1 && CUSTOM_GRADIENT === 27 && IMPORTED_GRADIENT === 36, 'Iris gradient appended; saved-project indices unchanged');
+  ok(RANDOM_GRADIENTS.length && !RANDOM_GRADIENTS.some(i => [CUSTOM_GRADIENT, IMPORTED_GRADIENT, IRIS_GRADIENT].includes(i)), 'randomisers never pick Custom / Imported / Iris');
+  // a 256-colour RGBA ramp with a hard edge → base64 → bytes, exactly
+  const src = new Uint8Array(256 * 4);
+  for (let i = 0; i < 256; i++) { src[i * 4] = i; src[i * 4 + 1] = i < 128 ? 0 : 255; src[i * 4 + 2] = 255 - i; src[i * 4 + 3] = 255; }
+  const b64 = encodeIrisLut(src), back = decodeIrisLut(b64);
+  ok(back && back.length === 768 && back.every((x, i) => x === src[(i / 3 | 0) * 4 + i % 3]), 'encode/decode round-trips 256 colours exactly');
+  ok(decodeIrisLut('') === null && decodeIrisLut('not base64!') === null && decodeIrisLut(btoa('abc')) === null, 'missing or malformed data is rejected');
+  // resampled input (e.g. a 1024-wide LUT) lands on the same colours at shared positions
+  const wide = new Uint8Array(1024 * 4);
+  for (let i = 0; i < 1024; i++) { const t = i / 1023; wide[i * 4] = Math.round(t * 255); wide[i * 4 + 1] = 40; wide[i * 4 + 2] = Math.round(255 - t * 255); wide[i * 4 + 3] = 255; }
+  const wb = decodeIrisLut(encodeIrisLut(wide));
+  ok(wb[0] === 0 && wb[255 * 3] === 255 && Math.abs(wb[128 * 3] - 128) <= 1, 'wider LUTs resample to 256 correctly');
+  // shader LUT: Repeat wrap samples texel centres of the stored colours
+  const v = { palette: IRIS_GRADIENT, gradIris: b64, gradWrap: 1, gradRepeat: 1, gradSat: 1 };
+  const lut = buildGradientLUT(gradientSpec(v));
+  let worst = 0;
+  for (let i = 0; i < 256; i++) {
+    const x = (i + 0.5) / 256 * 255, a = Math.floor(x), f = x - a, b = Math.min(255, a + 1);
+    for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(lut[i * 4 + k] - (back[a * 3 + k] * (1 - f) + back[b * 3 + k] * f)));
+  }
+  ok(worst <= 1, `shader LUT reproduces the picked gradient (worst ${worst.toFixed(2)}/255)`);
+  ok(lut[0] <= 1 && lut[255 * 4 + 2] <= 1, 'Repeat wrap spans first → last colour');
+  const empty = buildGradientLUT(gradientSpec({ palette: IRIS_GRADIENT, gradIris: '', gradWrap: 1, gradSat: 1 }));
+  const def = buildGradientLUT(gradientSpec({ palette: 0, gradWrap: 1, gradSat: 1 }));
+  ok(empty.every((x, i) => x === def[i]), 'Iris with nothing picked falls back to the default gradient (never flat grey)');
+  ok(gradientSpec({ palette: 0, gradIris: b64 }).iris === null, 'gradIris only affects the LUT cache key when Iris is selected');
+}
+
 rmSync(APP, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

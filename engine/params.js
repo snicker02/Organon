@@ -139,6 +139,10 @@ export const SCENE_PARAMS = [
   { id: 'colorIters', label: 'Color Iterations', type: 'range', group: 'style', min: 1, max: 40, step: 1, def: 6, int: true, hardMin: 1, hardMax: 250, gate: 'colorSource', gateEq: [1, 2] },
   // Stops for the 'Imported' gradient: "pos:#rrggbb pos:#rrggbb …", pos 0…1 (Mandelbulber import).
   { id: 'gradStops', type: 'text', group: 'style', def: '' },
+  // 'Iris library' gradient: 256 colours as base64 RGB (self-contained), plus its name and library id for the UI.
+  { id: 'gradIris', type: 'text', group: 'style', def: '' },
+  { id: 'gradIrisName', type: 'text', group: 'style', def: '' },
+  { id: 'gradIrisId', type: 'text', group: 'style', def: '' },
   { id: 'gradRepeat', label: 'Gradient Repeat', type: 'range', group: 'style', min: 0.1, max: 32, step: 0.01, def: 1, hardMin: 0.01 },
   { id: 'gradWrap', label: 'Wrap', type: 'select', group: 'style', options: WRAP_MODES, def: 0, row: 'gradA' },
   { id: 'gradReverse', label: 'Reverse', type: 'bool', group: 'style', def: false, row: 'gradA' },

@@ -59,11 +59,39 @@ export const GRADIENTS = [
   { name: 'Shell Pink', ...stops(5, true, '#efe8f0', '#c98fb3', '#7a3d63', '#f2c94c', '#3b4a5a') },
   // Arbitrary stop positions from a Mandelbulber material gradient (gradStops), RGB-linear like Mandelbulber.
   { name: 'Imported (Mandelbulber)', kind: 'imported', k: 4, cyclic: true },
+  // A gradient picked from the shared Iris library (snicker02.github.io/Iris). Its 256 colours are stored in the
+  // scene itself (gradIris, base64 RGB), so saved projects, presets and keyframes render without the library.
+  { name: 'Iris library', kind: 'iris', k: 4, cyclic: false },
 ];
 export const GRADIENT_NAMES = GRADIENTS.map(g => g.name);
 export const CUSTOM_GRADIENT = GRADIENTS.findIndex(g => g.kind === 'custom'); // 27, fixed by saved projects
 export const WRAP_MODES = ['Auto', 'Repeat', 'Mirror'];
 export const IMPORTED_GRADIENT = GRADIENTS.findIndex(g => g.kind === 'imported');
+export const IRIS_GRADIENT = GRADIENTS.findIndex(g => g.kind === 'iris');
+// Gradients that look right with no extra data — what scene randomisers should pick from.
+export const RANDOM_GRADIENTS = GRADIENTS.map((g, i) => i).filter(i => ['cos', 'stops', 'bands'].includes(GRADIENTS[i].kind));
+
+// base64 of 256 packed RGB bytes (Iris LUT) → Uint8Array(768), or null when missing / malformed
+export function decodeIrisLut(b64) {
+  if (!b64) return null;
+  try {
+    const s = atob(b64);
+    if (s.length !== LUT_SIZE * 3) return null;
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  } catch (e) { return null; }
+}
+// RGBA bytes (any length, e.g. SnickerGradients.lut(rec)) → base64 RGB×256 for gradIris
+export function encodeIrisLut(rgba) {
+  const n = rgba.length / 4;
+  let s = '';
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const x = n === LUT_SIZE ? i : (i * (n - 1)) / (LUT_SIZE - 1), a = Math.floor(x), f = x - a, b = Math.min(n - 1, a + 1);
+    for (let k = 0; k < 3; k++) s += String.fromCharCode(Math.round(rgba[a * 4 + k] + (rgba[b * 4 + k] - rgba[a * 4 + k]) * f));
+  }
+  return btoa(s);
+}
 
 // "pos:#hex …" → sorted [{ t, rgb }]
 export function parseStops(str) {
@@ -125,7 +153,16 @@ function adjust([r, g, b], hueDeg, sat) {
 }
 
 // Sample a gradient's base curve at t ∈ [0,1) (one period).
-function baseSampler(g, custom, stopsStr) {
+function baseSampler(g, custom, stopsStr, irisB64) {
+  if (g.kind === 'iris') {
+    const lut = decodeIrisLut(irisB64);
+    if (!lut) return baseSampler(GRADIENTS[0]); // nothing picked yet: the default gradient rather than flat grey
+    // one pass first → last, linear between the 256 stored colours (exact at every texel when the LUT is 256 wide)
+    return t => {
+      const x = Math.min(1, Math.max(0, t)) * (LUT_SIZE - 1), i = Math.min(LUT_SIZE - 2, Math.floor(x)), f = x - i;
+      return [0, 1, 2].map(k => (lut[i * 3 + k] + (lut[i * 3 + 3 + k] - lut[i * 3 + k]) * f) / 255);
+    };
+  }
   if (g.kind === 'cos') {
     return t => [0, 1, 2].map(i => g.a[i] + g.b[i] * Math.cos(TAU * t + g.ph[i]));
   }
@@ -178,6 +215,7 @@ export function gradientSpec(v) {
     repeat: v.gradRepeat ?? 1,
     custom: idx === CUSTOM_GRADIENT ? [v.gradC1, v.gradC2, v.gradC3, v.gradC4, v.gradC5] : null,
     stops: GRADIENTS[idx].kind === 'imported' ? (v.gradStops || '') : null,
+    iris: GRADIENTS[idx].kind === 'iris' ? (v.gradIris || '') : null,
   };
 }
 export const gradientKey = s => JSON.stringify(s);
@@ -197,7 +235,7 @@ export function gradientScale(spec) {
 export function buildGradientLUT(spec, size = LUT_SIZE) {
   const g = GRADIENTS[spec.idx];
   const custom = (spec.custom || []).map(c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '#808080'));
-  const f = baseSampler(g, custom, spec.stops);
+  const f = baseSampler(g, custom, spec.stops, spec.iris);
   const mirror = mirrored(spec, g);
   const out = new Uint8Array(size * 4);
   for (let i = 0; i < size; i++) {
