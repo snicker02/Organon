@@ -1,4 +1,4 @@
-# Organon v1.1.0
+# Organon v1.2.0
 
 **Organon** (ὄργανον, Greek for "instrument") is the shared engine behind Brad's 3D fractal explorers: [Kyma](https://github.com/snicker02/Kyma) (Amazing Surf) and [Eidos](https://github.com/snicker02/Eidos) (Kaleidoscopic IFS). It is a progressive WebGL1 raymarcher plus the app shell around it. It has no dependencies and no build step.
 
@@ -116,6 +116,7 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 
 - **1.0.0** (Nov 2026): extracted from Kyma 2.21.0 and Eidos 1.3.0. Kyma and Eidos render pixel-identical images on it.
 - **1.1.0** (Nov 2026): optional **Exp smoothing** colour source (`scene.expSmooth`, `expSmoothStep()`). Apps that don't opt in render identically; their shaders gain only two unused globals and an empty function. Also fixes `fractalAnglesFor()` at gimbal lock (β = ±90°), which mis-converted some Mandelbulber rotations.
+- **1.2.0** (Nov 2026): **Iris library** gradient, appended as the last entry so saved indices don't move (`IRIS_GRADIENT`). The Color panel gets **Iris Library…** (the shared `snicker02.github.io/shared/gradients.js` picker, loaded on demand) and **🎲 Random** (uniform over the whole library). A pick is stored in the scene as `gradIris` (base64 RGB×256), with `gradIrisName` and `gradIrisId`, so it renders without the library. Shader cost is unchanged: it fills the same 256-texel LUT. Also new: `RANDOM_GRADIENTS`, the gradients that need no extra data. Randomisers should pick from it, because Custom / Imported / Iris otherwise land on an empty gradient. Kyma 2.24.0 does; Eidos and Pyxis should switch when they bump.
 
 ## License
 

@@ -13,7 +13,7 @@ import { ENV_PRESETS, proceduralEnv, imageEnv, looksLikePanorama } from './engin
 import { pixelRay, lightWorldPos, extraLightPos } from './engine/camera.js';
 import { renderImage, canvasToPngBlob, downloadBlob, stamp, Cancelled } from './engine/export.js';
 import { ZipWriter } from './engine/zip.js';
-import { gradientSpec, drawGradientPreview, GRADIENTS } from './engine/gradients.js';
+import { gradientSpec, drawGradientPreview, GRADIENTS, IRIS_GRADIENT, encodeIrisLut } from './engine/gradients.js';
 const GRADIENT_COUNT = GRADIENTS.length;
 import { VideoWriter, pickEncoder, canEncodeVideo, videoBitrate } from './engine/video.js';
 import { defaults as paramDefaults, PARAMS, effectiveIterations } from './engine/params.js';
@@ -26,7 +26,7 @@ import { MutationGrid } from './ui/mutation.js';
 import { initMobileTabs } from './ui/mobiletabs.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.1.0';
+export const ENGINE_VERSION = '1.2.0';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
@@ -200,7 +200,7 @@ panel.group('view').append(resetViewBtn);
 
 // Reset to defaults whenever a preset or import is applied (unless it sets
 // them): colouring, materials and textures, plus whatever the formula lists.
-const PRESET_RESET_BASE = /^(colorSource|foldColW|colorIters|expSmoothScale|gradRepeat|gradWrap|gradReverse|gradHue|gradSat|gradStops|mat\w+|crease\w+|tex\w+)$/;
+const PRESET_RESET_BASE = /^(colorSource|foldColW|colorIters|expSmoothScale|gradRepeat|gradWrap|gradReverse|gradHue|gradSat|gradStops|gradIris\w*|mat\w+|crease\w+|tex\w+)$/;
 const PRESET_RESET = Object.fromEntries(PARAMS
   .filter(p => PRESET_RESET_BASE.test(p.id) || (F.presetReset && F.presetReset.test(p.id)))
   .map(p => [p.id, p.def]));
@@ -275,6 +275,76 @@ gradPreview.addEventListener('click', () => {
 });
 state.onChange(id => { if (id == null || id === 'palette' || /^grad/.test(id)) syncGradPreview(); });
 syncGradPreview();
+
+// ── Iris gradient library ────────────────────────────────────────────────────
+// The shared library every snicker02 app reads (snicker02.github.io/shared/gradients.js): your gradients saved
+// in Iris plus its built-in and community collections. A pick is copied into the scene (gradIris), so the
+// project keeps rendering the same with the library offline or the gradient later edited or deleted.
+{
+  const SITE = 'https://snicker02.github.io';
+  let sgP = null;
+  const loadLibrary = () => sgP || (sgP = window.SnickerGradients ? Promise.resolve(window.SnickerGradients) : new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = (location.hostname === 'snicker02.github.io' ? '' : SITE) + '/shared/gradients.js';
+    s.onload = () => (window.SnickerGradients ? res(window.SnickerGradients) : rej(new Error('gradient library failed to start')));
+    s.onerror = () => { sgP = null; s.remove(); rej(new Error('gradient library unavailable — offline?')); };
+    document.head.append(s);
+  }));
+  const row = el('div', 'iris-row');
+  const pickBtn = el('button', 'action-btn sm', 'Iris Library…');
+  pickBtn.title = 'Pick a gradient from the shared Iris library: your saved gradients plus thousands of community gradients';
+  const randBtn = el('button', 'action-btn sm', '🎲 Random');
+  randBtn.title = 'A random gradient from the whole Iris library';
+  const info = el('div', 'iris-name');
+  row.append(pickBtn, randBtn);
+  gradPreview.after(row, info);
+  const apply = (SG, rec, how) => {
+    pushHistory();
+    state.setMany({ palette: IRIS_GRADIENT, gradIris: encodeIrisLut(SG.lut(rec)), gradIrisName: rec.name, gradIrisId: rec.id || '' });
+    toast(`${how}: ${rec.name}${rec.collection ? ` — ${rec.collection} · ${rec.author}` : ''}`, 2600);
+  };
+  let picking = false;
+  async function openPicker() {
+    if (picking) return;
+    picking = true;
+    try {
+      const SG = await loadLibrary();
+      const rec = await SG.pick({ title: `Gradient for ${F.name || 'this scene'}`, current: state.values.gradIrisId });
+      if (rec) apply(SG, rec, 'Gradient');
+    } catch (e) { toast(e.message, 3500); }
+    finally { picking = false; }
+  }
+  async function randomGradient() {
+    randBtn.disabled = true;
+    try {
+      const SG = await loadLibrary();
+      // weighted by size, so every gradient in the library is equally likely
+      const pools = [{ n: SG.list().length, get: async () => SG.list() }]
+        .concat((await SG.collections()).map(c => ({ n: c.count, get: () => SG.collection(c.slug) })));
+      const total = pools.reduce((a, p) => a + p.n, 0);
+      if (!total) throw new Error('gradient library is empty');
+      let r = Math.random() * total, pool = pools[0];
+      for (const p of pools) { if ((r -= p.n) < 0) { pool = p; break; } }
+      const items = await pool.get();
+      apply(SG, items[Math.floor(Math.random() * items.length)], 'Random gradient');
+    } catch (e) { toast(e.message, 3500); }
+    finally { randBtn.disabled = false; }
+  }
+  pickBtn.addEventListener('click', openPicker);
+  randBtn.addEventListener('click', randomGradient);
+  const syncInfo = () => {
+    const on = (state.values.palette | 0) === IRIS_GRADIENT;
+    const nm = state.values.gradIrisName;
+    info.hidden = !on;
+    info.textContent = on ? (state.values.gradIris ? `Iris · ${nm || 'untitled'}` : 'Iris · nothing picked yet — choose one above') : '';
+  };
+  state.onChange(id => {
+    if (id == null || id === 'palette' || /^gradIris/.test(id)) syncInfo();
+    // choosing "Iris library" in the Gradient menu with nothing picked opens the picker
+    if (id === 'palette' && (state.values.palette | 0) === IRIS_GRADIENT && !state.values.gradIris) openPicker();
+  });
+  syncInfo();
+}
 
 // ── Formula panel extras (descriptions, helper buttons …) ──────────────────
 F.setupUI?.({
