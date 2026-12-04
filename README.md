@@ -102,6 +102,7 @@ The shader is assembled as follows: defines → render-mode uniforms → `glsl.u
   - `VOL_BY_LENGTH` with `VOL_LEN_K <k>`: the Volumetric haze is integrated by path length (sampled mid-step) instead of weighting small DE values. `k` scales it.
   - `SHADOW_HARD`: soft shadows use occlusion only. The `k·h/t` penumbra term reads the DE's size.
   - `NORMAL_PIX <k>` (1.4.0): fractal normals are estimated over at least `k` pixels at the hit distance. `k` may be a uniform the formula declares. This is for surfaces built from sub-pixel facets (Aktis leaf boxes), where finer normals alias into moiré that crawls as the view turns.
+  - `HIT_PIX <k>` (1.5.0): a fractal hit is taken where the DE falls below `k` pixels at the hit distance, not at the usual tiny epsilon. The ray stops on the level set about `k` pixels out, so sub-pixel facets merge into one smooth offset surface instead of a staircase. A staircase seen at a grazing angle aliases into moiré fringes that move with the view. `k` may be a uniform. Ground hits keep the usual epsilon. Applies in the surface and path-traced modes. Pair it with `NORMAL_PIX` ≥ `HIT_PIX`.
 
   Formulas that emit none of them compile exactly as before.
 
@@ -126,6 +127,7 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 - **1.2.0** (Nov 2026): **Iris library** gradient, appended as the last entry so saved indices don't move (`IRIS_GRADIENT`). The Color panel gets **Iris Library…** (the shared `snicker02.github.io/shared/gradients.js` picker, loaded on demand) and **🎲 Random** (uniform over the whole library). A pick is stored in the scene as `gradIris` (base64 RGB×256), with `gradIrisName` and `gradIrisId`, so it renders without the library. Shader cost is unchanged: it fills the same 256-texel LUT. Also new: `RANDOM_GRADIENTS`, the gradients that need no extra data. Randomisers should pick from it, because Custom / Imported / Iris otherwise land on an empty gradient. Kyma 2.24.0 does; Eidos and Pyxis should switch when they bump.
 - **1.3.0** (Dec 2026): opt-in shader defines for formulas whose DE is only a loose bound away from the surface (`STRANDED_AS_MISS`, `VOL_BY_LENGTH` / `VOL_LEN_K`, `SHADOW_HARD`; see the formula contract). With none of them defined, the generated shader is unchanged, so Kyma, Eidos and Pyxis render identically.
 - **1.4.0** (Dec 2026): opt-in `NORMAL_PIX` (normals over at least k pixels), for the surface and path-traced modes. With it undefined the shader is unchanged.
+- **1.5.0** (Dec 2026): opt-in `HIT_PIX` (hit the level set k pixels out). With it undefined the shader is unchanged.
 
 ## License
 
