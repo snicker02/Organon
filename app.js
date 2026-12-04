@@ -26,7 +26,7 @@ import { MutationGrid } from './ui/mutation.js';
 import { initMobileTabs } from './ui/mobiletabs.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.5.0';
+export const ENGINE_VERSION = '1.6.0';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
@@ -349,6 +349,10 @@ syncGradPreview();
 // ── Formula panel extras (descriptions, helper buttons …) ──────────────────
 F.setupUI?.({
   state, panel, el, toast, pushHistory,
+  // 1.6.0: a formula's own texture (unit 4; see Renderer.setFormulaTexture), and a redraw
+  // for when something outside the state changed (the texture arrived).
+  setFormulaTexture: src => renderer.setFormulaTexture(src),
+  redraw: () => state.bump(),
   // Push a snapshot the caller already took (e.g. the values before a change it reacts to).
   pushSnapshot: snap => { undoStack.push(snap); if (undoStack.length > 80) undoStack.shift(); redoStack.length = 0; syncUndoButtons(); },
 });
