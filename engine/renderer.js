@@ -209,12 +209,14 @@ export class Renderer {
     this.gl = gl;
     this.envTex = null; // old context's texture is gone; envSource survives for re-upload
     this.matTex = null; // likewise matSource
+    this.fTex = null;   // and fTexSource (formula texture, unit 4)
     this.fmt = detectAccumFormat(gl);
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     this.texLod = !!gl.getExtension('EXT_shader_texture_lod');
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this._uploadEnv();
     this._uploadMat();
+    this._uploadFormulaTex();
     this.programs = new Map(); // key → { ready, prog?, pending?, error? }
     this.display = compileProgram(gl, VERT, DISPLAY_FRAG);
     // The formula's default program is built synchronously so first paint is immediate.
@@ -229,6 +231,36 @@ export class Renderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     this.live = { a: null, b: null, w: 0, h: 0, samples: 0 };
+  }
+
+  // Formula texture (unit 4, 1.6.0): data a formula computes on the CPU (Aktis: a voxel
+  // distance field) as { w, h, data: Uint8Array RGBA }, or null. NEAREST and CLAMP, so the
+  // formula decodes and filters it itself. Kept for re-upload after a context restore.
+  // Returns false if the GPU can't hold it.
+  setFormulaTexture(src) {
+    if (src && (src.w > this.maxTex || src.h > this.maxTex)) return false;
+    this.fTexSource = src || null;
+    this._uploadFormulaTex();
+    return true;
+  }
+
+  _uploadFormulaTex() {
+    const gl = this.gl;
+    if (this.fTex) { gl.deleteTexture(this.fTex); this.fTex = null; }
+    const src = this.fTexSource;
+    if (!src) return;
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, src.w, src.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, src.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    this.fTex = tex;
   }
 
   // Rebuild every GPU resource after a context restore (environment included).
@@ -400,6 +432,8 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.envTex);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.matTex);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.fTex);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src.tex);
     setUniforms(gl, prog, scene);
