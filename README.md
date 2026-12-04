@@ -101,6 +101,7 @@ The shader is assembled as follows: defines → render-mode uniforms → `glsl.u
   - `STRANDED_AS_MISS`: a primary or path-traced ray that runs out of steps found no surface. It finishes against the ground alone (the ground's distance is exact) or goes to the sky, and the haze over the skipped stretch is added analytically. *Shade Stranded Rays as Surface* is ignored.
   - `VOL_BY_LENGTH` with `VOL_LEN_K <k>`: the Volumetric haze is integrated by path length (sampled mid-step) instead of weighting small DE values. `k` scales it.
   - `SHADOW_HARD`: soft shadows use occlusion only. The `k·h/t` penumbra term reads the DE's size.
+  - `NORMAL_PIX <k>` (1.4.0): fractal normals are estimated over at least `k` pixels at the hit distance. `k` may be a uniform the formula declares. This is for surfaces built from sub-pixel facets (Aktis leaf boxes), where finer normals alias into moiré that crawls as the view turns.
 
   Formulas that emit none of them compile exactly as before.
 
@@ -124,6 +125,7 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 - **1.1.0** (Nov 2026): optional **Exp smoothing** colour source (`scene.expSmooth`, `expSmoothStep()`). Apps that don't opt in render identically; their shaders gain only two unused globals and an empty function. Also fixes `fractalAnglesFor()` at gimbal lock (β = ±90°), which mis-converted some Mandelbulber rotations.
 - **1.2.0** (Nov 2026): **Iris library** gradient, appended as the last entry so saved indices don't move (`IRIS_GRADIENT`). The Color panel gets **Iris Library…** (the shared `snicker02.github.io/shared/gradients.js` picker, loaded on demand) and **🎲 Random** (uniform over the whole library). A pick is stored in the scene as `gradIris` (base64 RGB×256), with `gradIrisName` and `gradIrisId`, so it renders without the library. Shader cost is unchanged: it fills the same 256-texel LUT. Also new: `RANDOM_GRADIENTS`, the gradients that need no extra data. Randomisers should pick from it, because Custom / Imported / Iris otherwise land on an empty gradient. Kyma 2.24.0 does; Eidos and Pyxis should switch when they bump.
 - **1.3.0** (Dec 2026): opt-in shader defines for formulas whose DE is only a loose bound away from the surface (`STRANDED_AS_MISS`, `VOL_BY_LENGTH` / `VOL_LEN_K`, `SHADOW_HARD`; see the formula contract). With none of them defined, the generated shader is unchanged, so Kyma, Eidos and Pyxis render identically.
+- **1.4.0** (Dec 2026): opt-in `NORMAL_PIX` (normals over at least k pixels), for the surface and path-traced modes. With it undefined the shader is unchanged.
 
 ## License
 
