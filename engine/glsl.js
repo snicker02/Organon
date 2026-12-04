@@ -289,7 +289,9 @@ float softShadow(vec3 ro, vec3 rd, float maxT, float k, float eps) {
     float tr;
     float h = map(ro + rd * t, tr);
     if (h < eps) return 0.0;
+#ifndef SHADOW_HARD
     res = min(res, k * h / t);
+#endif
     t += clamp(h, eps * 2.0, 0.3);
   }
   return clamp(res, 0.0, 1.0);
@@ -357,6 +359,34 @@ float groundDist(vec3 p) {
   vec3 q = groundLocal(p);
   return (q.y - groundHeight(q.xz)) * k;
 }
+
+#if defined(STRANDED_AS_MISS) && defined(VOL_BY_LENGTH)
+// Exact haze from a point light over a ray segment: ∫ dt / (1 + 2·|L − p(t)|²).
+float hazeSeg(vec3 L, vec3 ro, vec3 rd, float t0, float t1) {
+  vec3 w = L - ro;
+  float tc = dot(w, rd);
+  float c = 1.0 + 2.0 * max(dot(w, w) - tc * tc, 0.0);
+  float k = sqrt(2.0 / c);
+  return (atan(k * (t1 - tc)) - atan(k * (t0 - tc))) / sqrt(2.0 * c);
+}
+#endif
+#ifdef STRANDED_AS_MISS
+// For formulas whose DE is only a loose bound away from the surface (Aktis): a ray that
+// ran out of steps there found no surface, so it goes on against the ground alone
+// (the ground's own distance is exact) instead of stopping short. Without this the
+// stalled regions showed as ghost shapes — sky over the ground, holes in the haze.
+bool finishOnGround(vec3 ro, vec3 rd, inout float t) {
+  if (u_groundType == 0) return false;
+  float eps0 = 0.0003 / u_detail;
+  for (int j = 0; j < 160; j++) {
+    float dg = groundDist(ro + rd * t);
+    if (dg < eps0 * (1.0 + t * 0.1)) return true;
+    t += dg * 0.9;
+    if (t > u_maxDist) return false;
+  }
+  return false;
+}
+#endif
 
 vec3 groundNormal(vec3 pw, float t) {
   vec3 p = groundLocal(pw);
@@ -872,12 +902,25 @@ void main() {
     if (u_volumetric > 0.0) {
       vec3 dl = u_lightPos - p;
       float scatter = 1.0 / (1.0 + dot(dl, dl) * 2.0);
+#ifdef VOL_BY_LENGTH
+      // Haze by path length, sampled mid-step: the same density everywhere, whatever the
+      // DE says. For formulas whose DE away from the surface is only a loose bound (Aktis),
+      // where the default near-surface weighting would outline the bound's shape.
+      float st = marchStep(d);
+      vec3 dm = u_lightPos - (p + rd * (0.5 * st));
+      vol += st / (1.0 + dot(dm, dm) * 2.0) * u_volumetric * VOL_LEN_K;
+#else
       vol += scatter * min(d, 0.08) * u_volumetric;
+#endif
     }
 #ifdef HAS_XLIGHTS
     if (u_volumetric > 0.0) {
       vec3 d2 = u_l2Pos - p, d3 = u_l3Pos - p;
+#ifdef VOL_BY_LENGTH
+      xvol += (u_lOn.x * u_l2Col / (1.0 + dot(d2, d2) * 2.0) + u_lOn.y * u_l3Col / (1.0 + dot(d3, d3) * 2.0)) * marchStep(d) * u_volumetric * VOL_LEN_K;
+#else
       xvol += (u_lOn.x * u_l2Col / (1.0 + dot(d2, d2) * 2.0) + u_lOn.y * u_l3Col / (1.0 + dot(d3, d3) * 2.0)) * min(d, 0.08) * u_volumetric;
+#endif
     }
 #endif
 #ifdef DEEP_ZOOM
@@ -891,6 +934,23 @@ void main() {
   }
   // A ray that used every step without converging stalled in a region where
   // the DE plateaus above the hit threshold: optionally shade it as surface.
+#ifdef STRANDED_AS_MISS
+  if (!hit && exhausted) {
+    float t0 = t;
+    if (finishOnGround(ro, rd, t)) { hit = true; onGround = true; }
+    else t = u_maxDist;
+#ifdef VOL_BY_LENGTH
+    // the haze over the stretch the march skipped
+    if (u_volumetric > 0.0) {
+      vol += hazeSeg(u_lightPos, ro, rd, t0, t) * u_volumetric * VOL_LEN_K;
+#ifdef HAS_XLIGHTS
+      xvol += (u_lOn.x * u_l2Col * hazeSeg(u_l2Pos, ro, rd, t0, t) + u_lOn.y * u_l3Col * hazeSeg(u_l3Pos, ro, rd, t0, t)) * u_volumetric * VOL_LEN_K;
+#endif
+    }
+#endif
+    exhausted = false;
+  }
+#endif
   bool stranded = !hit && exhausted;
   if (stranded && u_missAsHit) hit = true;
   if (!hit) onGround = false;
@@ -1024,7 +1084,11 @@ bool traceHit(vec3 ro, vec3 rd, out float t, out float trap) {
   float eps0 = 0.0003 / u_detail;
   t = 0.0; trap = 0.0; g_onGround = false;
   for (int i = 0; i < 1024; i++) {
+#ifdef STRANDED_AS_MISS
+    if (i >= u_maxSteps) { g_onGround = finishOnGround(ro, rd, t); return g_onGround; }
+#else
     if (i >= u_maxSteps) return u_missAsHit;
+#endif
     vec3 p = ro + rd * t;
     float d = map(p, trap);
     float dg = groundDist(p);
@@ -1038,7 +1102,11 @@ bool traceHit(vec3 ro, vec3 rd, out float t, out float trap) {
     t += marchStep(d);
     if (t > u_maxDist) return false;
   }
+#ifdef STRANDED_AS_MISS
+  g_onGround = finishOnGround(ro, rd, t); return g_onGround;
+#else
   return u_missAsHit;
+#endif
 }
 
 float shadowVis(vec3 ro, vec3 rd, float maxT, float eps) {

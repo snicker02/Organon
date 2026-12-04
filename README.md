@@ -97,6 +97,12 @@ The shader is assembled as follows: defines → render-mode uniforms → `glsl.u
 - Globals to write: `g_boxCol` / `g_sphCol` (fold counts for colour and the material "Fold Count" key) and `g_colOn`. Under `#ifdef HAS_MAT`, also the texture probe `g_texProbe`, `g_texDone`, `g_texZ` and `g_orbit` (see Kyma's or Eidos's `mapLocal` for the pattern).
 - **Exp smoothing colour (optional, 1.1.0).** Opt in with `defineParams({ scene: { expSmooth: true } })` and call `expSmoothStep(r2)` once per iteration in `mapLocal`, with `r2` the iteration's \|z\|² (Kali uses the value the sphere fold tests). Organon then appends **Exp smoothing** as the last Color Source (index `EXP_SMOOTH_SOURCE` in `engine/params.js`), shows Color Iterations and **Smoothing Colour ×** for it, and compiles the code in only while it is selected (`HAS_EXPSM`, spec key `|es`). It sums `exp(−1/|r²ₙ − r²ₙ₋₁|)` over the iterations where `g_colOn` is 1 and replaces the colour index with that sum, which gives soft continuous bands that follow how the surface curls (Kali's `KboxExpSmooth.frag` in Fragmentarium). When it isn't selected, `expSmoothStep()` is an empty function the compiler drops.
 - The distance estimate must be conservative. If it can overshoot, say so in the UI and lower Step Factor.
+- **Loose-bound opt-ins (optional, 1.3.0).** Some DEs are only a lower bound away from the surface, far below the true distance (Aktis: box bounds divided by the Lipschitz bound of each warp). Rays crawl there and run out of steps, and effects that read the DE's size draw the bound's shape. A formula can emit these from `glsl.defines(spec)`:
+  - `STRANDED_AS_MISS`: a primary or path-traced ray that runs out of steps found no surface. It finishes against the ground alone (the ground's distance is exact) or goes to the sky, and the haze over the skipped stretch is added analytically. *Shade Stranded Rays as Surface* is ignored.
+  - `VOL_BY_LENGTH` with `VOL_LEN_K <k>`: the Volumetric haze is integrated by path length (sampled mid-step) instead of weighting small DE values. `k` scales it.
+  - `SHADOW_HARD`: soft shadows use occlusion only. The `k·h/t` penumbra term reads the DE's size.
+
+  Formulas that emit none of them compile exactly as before.
 
 ## Template
 
@@ -117,6 +123,7 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 - **1.0.0** (Nov 2026): extracted from Kyma 2.21.0 and Eidos 1.3.0. Kyma and Eidos render pixel-identical images on it.
 - **1.1.0** (Nov 2026): optional **Exp smoothing** colour source (`scene.expSmooth`, `expSmoothStep()`). Apps that don't opt in render identically; their shaders gain only two unused globals and an empty function. Also fixes `fractalAnglesFor()` at gimbal lock (β = ±90°), which mis-converted some Mandelbulber rotations.
 - **1.2.0** (Nov 2026): **Iris library** gradient, appended as the last entry so saved indices don't move (`IRIS_GRADIENT`). The Color panel gets **Iris Library…** (the shared `snicker02.github.io/shared/gradients.js` picker, loaded on demand) and **🎲 Random** (uniform over the whole library). A pick is stored in the scene as `gradIris` (base64 RGB×256), with `gradIrisName` and `gradIrisId`, so it renders without the library. Shader cost is unchanged: it fills the same 256-texel LUT. Also new: `RANDOM_GRADIENTS`, the gradients that need no extra data. Randomisers should pick from it, because Custom / Imported / Iris otherwise land on an empty gradient. Kyma 2.24.0 does; Eidos and Pyxis should switch when they bump.
+- **1.3.0** (Dec 2026): opt-in shader defines for formulas whose DE is only a loose bound away from the surface (`STRANDED_AS_MISS`, `VOL_BY_LENGTH` / `VOL_LEN_K`, `SHADOW_HARD`; see the formula contract). With none of them defined, the generated shader is unchanged, so Kyma, Eidos and Pyxis render identically.
 
 ## License
 
