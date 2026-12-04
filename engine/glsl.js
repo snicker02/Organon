@@ -975,6 +975,9 @@ void main() {
 #else
     float eN = 0.0004 * (1.0 + t * 0.1) / u_detail;
 #endif
+#ifdef NORMAL_PIX
+    eN = max(eN, t * NORMAL_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
     vec3 n = getNormal(p, eN);
 #ifdef HAS_MAT
     Mat mt = evalSurface(p, n, t, eN, trap, palette(trap * 0.4 + u_colorShift * 10.0)); // bumps n
@@ -1150,6 +1153,9 @@ void main() {
     float eN = min(0.0004 * (1.0 + t * 0.1), t * DZ_PIX * 0.7) / u_detail;
 #else
     float eN = 0.0004 * (1.0 + t * 0.1) / u_detail;
+#endif
+#ifdef NORMAL_PIX
+    if (!g_onGround) eN = max(eN, t * NORMAL_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
 #endif
     // Material: the fractal uses the Path Tracing sliders; the ground its own.
     vec3 n, albedo;
