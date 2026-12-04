@@ -923,7 +923,11 @@ void main() {
 #endif
     }
 #endif
-#ifdef DEEP_ZOOM
+#if defined(HIT_PIX)
+    // Hit the fractal's level set about HIT_PIX pixels out: sub-pixel facets (Aktis leaf
+    // boxes) blend into one smooth offset surface instead of a staircase that aliases.
+    if (d < (onGround ? eps0 * (1.0 + t * 0.1) : max(eps0 * (1.0 + t * 0.1), t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y))))) { hit = true; exhausted = false; break; }
+#elif defined(DEEP_ZOOM)
     if (d < min(eps0 * (1.0 + t * 0.1), t * DZ_PIX * 0.5 / u_detail)) { hit = true; exhausted = false; break; }
 #else
     if (d < eps0 * (1.0 + t * 0.1)) { hit = true; exhausted = false; break; }
@@ -1097,7 +1101,9 @@ bool traceHit(vec3 ro, vec3 rd, out float t, out float trap) {
     float dg = groundDist(p);
     g_onGround = dg < d;
     d = min(d, dg);
-#ifdef DEEP_ZOOM
+#if defined(HIT_PIX)
+    if (d < (g_onGround ? eps0 * (1.0 + t * 0.1) : max(eps0 * (1.0 + t * 0.1), t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y))))) return true;
+#elif defined(DEEP_ZOOM)
     if (d < min(eps0 * (1.0 + t * 0.1), t * DZ_PIX * 0.5 / u_detail)) return true;
 #else
     if (d < eps0 * (1.0 + t * 0.1)) return true;
