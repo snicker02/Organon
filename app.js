@@ -24,9 +24,10 @@ import { wrapPi, clamp } from './engine/vec.js';
 import { Panel } from './ui/panel.js';
 import { MutationGrid } from './ui/mutation.js';
 import { initMobileTabs } from './ui/mobiletabs.js';
+import { initKit } from './ui/kitglue.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.6.0';
+export const ENGINE_VERSION = '1.7.0';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
@@ -108,6 +109,7 @@ function redo() {
 function syncUndoButtons() {
   if (undoBtn) undoBtn.disabled = !undoStack.length;
   if (redoBtn) redoBtn.disabled = !redoStack.length;
+  if (window.__kit) window.__kit.syncHistory();
 }
 
 // ── Sequencer UI ─────────────────────────────────────────────────────────────
@@ -635,7 +637,13 @@ const mutGrid = new MutationGrid({
 gridBtn.addEventListener('click', () => { if (seq.playing) seq.stop?.(); mutGrid.open(); });
 $('footRight').append(copyBtn, row(loadBtn, resetAllBtn), row(saveProjBtn, openProjBtn));
 // Phones: panel sections become tabs under the viewer (after the footers exist).
-initMobileTabs({ app: $('app'), panel, stage: $('stage') });
+// With snicker-kit (the shared snicker02 desktop controls, loaded by the app's index.html) the groups become its
+// palettes (desktop) and tabs (phones); without it, the docks and Organon's own phone tabs.
+const kit = window.SnickerKit ? initKit({ panel, undo: () => undo(), redo: () => redo(),
+  history: () => ({ undo: undoStack.length > 0, redo: redoStack.length > 0 }),
+  exportImage: (W, H) => exportCanvas(W, H), resetAll: () => resetAllBtn.click(), random: () => rebirthBtn.click(),
+  openProject: () => openProjBtn.click() }) : null;
+if (!kit) initMobileTabs({ app: $('app'), panel, stage: $('stage') });
 syncUndoButtons();
 
 evolveBtn.addEventListener('click', () => {
@@ -827,6 +835,18 @@ function syncRecInfo() {
 var recInfoReady = true;
 $('saveRes').addEventListener('change', syncRecInfo);
 new ResizeObserver(() => syncRecInfo()).observe(canvas);
+
+// A finished, multi-sample render at W × H (the snicker-kit Export panel uses it).
+async function exportCanvas(W, H) {
+  if (busy) throw new Error('busy');
+  const v = { ...state.values };
+  busy = true;
+  showProgress(`Rendering ${W}×${H} · ${Math.min(v.exportSamples, renderer.sampleCap)} spp`);
+  try {
+    const scene = sceneUniforms(v, effectiveScale(v, performance.now()));
+    return await renderImage(renderer, scene, W, H, v.exportSamples, { onProgress: setProgress, isCancelled: () => cancelRequested });
+  } finally { busy = false; hideProgress(); renderer.resetLive(); }
+}
 
 async function saveImage() {
   if (busy) return;
