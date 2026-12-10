@@ -343,3 +343,7 @@ body.mtabs .app[data-mt="save"] .dock-right .app-credit { display: block !import
   body.mtabs .dock { border-left: 1px solid var(--line); }
 }
 
+
+/* snicker-kit: a control's ↺ reset inside its kit field */
+.sk-cell > .reset-btn.sk-acc { width: 18px; height: 18px; padding: 0; font-size: 11px; line-height: 1; border: 0; background: transparent; opacity: .55; }
+.sk-cell > .reset-btn.sk-acc.at-default { opacity: .18; }

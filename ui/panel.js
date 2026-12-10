@@ -89,10 +89,11 @@ export class Panel {
     node.classList.add('gated');
     this.gatedNodes.push({ node, rule: { gate: rule.gate, gateEq: rule.gateEq } });
     node.classList.toggle('gate-hidden', !this._ruleOpen(rule));
+    node.hidden = !this._ruleOpen(rule);
   }
 
   applyGates() {
-    for (const { node, rule } of this.gatedNodes) node.classList.toggle('gate-hidden', !this._ruleOpen(rule));
+    for (const { node, rule } of this.gatedNodes) { const open = this._ruleOpen(rule); node.classList.toggle('gate-hidden', !open); node.hidden = !open; }
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -170,7 +171,8 @@ export class Panel {
       node = el('div', 'slider-row' + (compact ? ' compact' : ''));
       node.dataset.id = p.id;
       const lv = el('div', 'label-val');
-      const lab = el('span', '', greek(p.label));
+      const lab = el('span', '');
+      lab.append(el('span', 'lbl', greek(p.label)));
       const rt = el('span', 'range-toggle', 'R');
       rt.title = 'Edit slider range';
       lab.append(rt);
@@ -184,7 +186,7 @@ export class Panel {
         lab.append(ft);
         rec.ft = ft;
       }
-      const num = el('input', 'val-input');
+      const num = el('input', 'val-input val');
       num.type = 'number';
       num.step = p.step ?? 0.001;
       const nb = el('span', 'val-wrap');
@@ -234,7 +236,7 @@ export class Panel {
       const check = el('input', 'toggle-input');
       check.type = 'checkbox';
       check.addEventListener('change', () => set(check.checked));
-      node.append(el('span', '', greek(p.label)), check);
+      node.append(el('span', 'lbl', greek(p.label)), check);
       rec.check = check;
     } else if (p.type === 'select') {
       node = el('div', 'select-row');
@@ -242,7 +244,7 @@ export class Panel {
       p.options.forEach((o, i) => { const opt = el('option', '', o); opt.value = i; select.append(opt); });
       select.addEventListener('change', () => set(parseInt(select.value, 10)));
       const lv = el('div', 'label-val');
-      lv.append(el('span', '', p.label), resetBtn());
+      lv.append(el('span', 'lbl', p.label), resetBtn());
       node.append(lv, select);
       rec.select = select;
     } else if (p.type === 'color') {
@@ -251,7 +253,7 @@ export class Panel {
       color.type = 'color';
       color.addEventListener('input', () => set(color.value));
       const lv = el('div', 'label-val');
-      lv.append(el('span', '', p.label), resetBtn());
+      lv.append(el('span', 'lbl', p.label), resetBtn());
       node.append(lv, color);
       rec.color = color;
     }
