@@ -194,6 +194,19 @@ section('iris gradients');
   ok(gradientSpec({ palette: 0, gradIris: b64 }).iris === null, 'gradIris only affects the LUT cache key when Iris is selected');
 }
 
+// ── Simple view ──
+section('simple view');
+{
+  const { breed } = await imp('core/ui/mutation.js');
+  const base = P.defaults();
+  let kept = 0;
+  for (let i = 0; i < 20; i++) { const m = breed(base, 1, 0.06)[0], s = viewScore({ ...base, ...m }, 4); if (Object.keys(m).length && s.clearance > 0.02 && s.hitFrac > 0) kept++; }
+  ok(kept >= 19, `Evolve keeps the fractal in view (${kept} of 20)`);
+  const { readFileSync } = await import('node:fs');
+  const kit = readFileSync(join(ROOT, 'kit/snicker-kit.js'), 'utf8');
+  ok(/opts\.levels/.test(kit) && /'top\.theme', 'top\.shelf', 'top\.full', 'top\.help'/.test(kit), 'the kit copy has the setups, with Theme, Shelf, Fullscreen and Help always in Simple');
+}
+
 rmSync(APP, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -58,7 +58,7 @@ export class MutationGrid {
   _build() {
     const root = el('div', 'mut-grid hidden');
     const bar = el('div', 'mut-bar');
-    const title = el('span', 'mut-title', 'Mutation Grid');
+    const title = this.title = el('span', 'mut-title', 'Mutation Grid');
     const sizeSel = el('select', 'mut-sel');
     sizeSel.innerHTML = '<option value="3">3 × 3</option><option value="4">4 × 4</option>';
     sizeSel.addEventListener('change', () => { this.size = +sizeSel.value; this._layout(); this.reroll(); });
@@ -77,6 +77,8 @@ export class MutationGrid {
     const back = el('button', 'action-btn sm', '↶ Back');
     const reroll = el('button', 'action-btn sm', '⟳ Re-roll');
     const done = el('button', 'action-btn sm primary', '✓ Done');
+    [sizeSel, strLab, lockLab].forEach(n => n.classList.add('mut-adv'));   // not in Simple
+    this.rerollBtn = reroll;
     back.addEventListener('click', () => this.back());
     reroll.addEventListener('click', () => this.reroll());
     done.addEventListener('click', () => this.close());
@@ -89,9 +91,17 @@ export class MutationGrid {
     window.addEventListener('keydown', e => { if (this.isOpen && e.key === 'Escape') { e.preventDefault(); this.close(); } }, true);
   }
 
-  open() {
+  // simple: "More like this" — a 3 × 3 with just Back, New set and Done
+  open(simple = false) {
     if (this.isOpen) return;
     this.isOpen = true;
+    this.simple = simple;
+    this.root.classList.toggle('mut-simple', simple);
+    this.title.textContent = simple ? 'More like this' : 'Mutation Grid';
+    this.rerollBtn.textContent = simple ? '⟳ New set' : '⟳ Re-roll';
+    this.note.textContent = simple ? 'Pick one you like to see more like it. The outlined one is yours when you press Done.' : 'Click a child to breed from it · click the parent (outlined) to re-roll · Esc closes';
+    this.full = { size: this.size, strength: this.strength, lockColour: this.lockColour };
+    if (simple) Object.assign(this, { size: 3, strength: 0.08, lockColour: false });
     this.history = [];
     this.root.classList.remove('hidden');
     this._layout();
@@ -103,6 +113,7 @@ export class MutationGrid {
   close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    if (this.simple) Object.assign(this, this.full);   // the grid's own settings are untouched
     cancelAnimationFrame(this._raf);
     this.root.classList.add('hidden');
     this._freeTiles();
@@ -147,8 +158,8 @@ export class MutationGrid {
       t.values = { ...parent, ...t.diff };
       t.samples = 0;
       const names = Object.keys(t.diff).map(id => PARAM_BY_ID.get(id)?.label || id);
-      t.tag.textContent = i === this.parentIndex ? 'parent' : `${names.length} gene${names.length === 1 ? '' : 's'}`;
-      t.cell.title = i === this.parentIndex ? 'Parent (current scene) — click to re-roll' : 'Changed: ' + (names.join(', ') || 'nothing');
+      t.tag.textContent = i === this.parentIndex ? (this.simple ? 'yours' : 'parent') : `${names.length} gene${names.length === 1 ? '' : 's'}`;
+      t.cell.title = this.simple ? '' : i === this.parentIndex ? 'Parent (current scene) — click to re-roll' : 'Changed: ' + (names.join(', ') || 'nothing');
     });
     this.backBtn.disabled = !this.history.length;
   }
