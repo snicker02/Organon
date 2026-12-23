@@ -18,16 +18,17 @@ const GRADIENT_COUNT = GRADIENTS.length;
 import { VideoWriter, pickEncoder, canEncodeVideo, videoBitrate } from './engine/video.js';
 import { defaults as paramDefaults, PARAMS, effectiveIterations } from './engine/params.js';
 const PARAM_DEF = paramDefaults();
-import { evolve, rebirth, encodeDiscovery, decodeDiscovery, makeProject, parseProject } from './engine/presets.js';
+import { rebirth, encodeDiscovery, decodeDiscovery, makeProject, parseProject } from './engine/presets.js';
 import { F, brand } from './engine/formula.js';
 import { wrapPi, clamp } from './engine/vec.js';
 import { Panel } from './ui/panel.js';
-import { MutationGrid } from './ui/mutation.js';
+import { MutationGrid, breed } from './ui/mutation.js';
 import { initMobileTabs } from './ui/mobiletabs.js';
 import { initKit } from './ui/kitglue.js';
+import { PresetGallery, buildBar } from './ui/simple.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.7.2';
+export const ENGINE_VERSION = '1.8.0';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
@@ -86,23 +87,37 @@ $('progressCancel').addEventListener('click', () => { cancelRequested = true; })
 // ── Undo / redo ──────────────────────────────────────────────────────────────
 const undoStack = [], redoStack = [];
 let undoBtn, redoBtn;
+// Where this fractal's view started: the camera of the last preset, new fractal, import or file. "Reset view"
+// goes back to it. Each undo step remembers its own.
+const VIEW_KEYS = ['rotX', 'rotY', 'rollX', 'rollY', 'rollZ', 'dist', 'lens', 'targetX', 'targetY', 'targetZ'];
+let viewHome = null;
+const homeOf = new WeakMap();
+const setHome = () => { viewHome = Object.fromEntries(VIEW_KEYS.map(k => [k, state.values[k]])); syncViewBtn(); };
+const snapshot = () => { const s = state.snapshot(); homeOf.set(s, viewHome); return s; };
+let simpleBar = null;
+function syncViewBtn() {
+  if (!simpleBar || !viewHome) return;
+  const moved = VIEW_KEYS.some(k => Math.abs(state.values[k] - viewHome[k]) > 1e-9 + 1e-4 * Math.abs(viewHome[k]));
+  if (simpleBar.btn.view.hidden === moved) simpleBar.btn.view.hidden = !moved;
+}
+function restore(s) { state.setMany(s, 'history'); if (homeOf.get(s)) viewHome = homeOf.get(s); syncViewBtn(); }
 function pushHistory() {
-  undoStack.push(state.snapshot());
+  undoStack.push(snapshot());
   if (undoStack.length > 80) undoStack.shift();
   redoStack.length = 0;
   syncUndoButtons();
 }
 function undo() {
   if (!undoStack.length) return;
-  redoStack.push(state.snapshot());
-  state.setMany(undoStack.pop(), 'history');
+  redoStack.push(snapshot());
+  restore(undoStack.pop());
   syncUndoButtons();
   toast('Undo');
 }
 function redo() {
   if (!redoStack.length) return;
-  undoStack.push(state.snapshot());
-  state.setMany(redoStack.pop(), 'history');
+  undoStack.push(snapshot());
+  restore(redoStack.pop());
   syncUndoButtons();
   toast('Redo');
 }
@@ -210,6 +225,7 @@ const PRESET_RESET = Object.fromEntries(PARAMS
 // list then shows its name until you pick another.
 const presetSel = el('select', 'preset-select');
 presetSel.id = 'presetSelect';
+presetSel.title = 'Preset list';
 presetSel.append(Object.assign(el('option', '', `Choose a preset (${Object.keys(BIOMES).length})…`), { value: '', disabled: true, selected: true }));
 // formula.presetGroups: [[label, key => bool], …], in menu order.
 const presetGroups = F.presetGroups || [['Presets', () => true]];
@@ -219,19 +235,35 @@ for (const [label, test] of presetGroups) {
   for (const key in BIOMES) if (test(key)) og.append(Object.assign(el('option', '', BIOMES[key].label), { value: key }));
   if (og.children.length) presetSel.append(og);
 }
-presetSel.addEventListener('change', () => {
-  const b = BIOMES[presetSel.value];
+// fresh: start from the defaults, so the scene matches its picture whatever was loaded before (older presets
+// only name the values they change, and would keep the last camera). Quality, video and sequencer settings stay.
+const FRESH = Object.fromEntries(PARAMS.filter(p => !['quality', 'video', 'seq'].includes(p.group)).map(p => [p.id, p.def]));
+function applyPreset(key, fresh = false) {
+  const b = BIOMES[key];
   if (!b) return;
+  presetSel.value = key;
   pushHistory();
   // Colouring controls added after a preset was written would otherwise keep
   // whatever the previous scene had (e.g. fold-count stripes leaking into a
   // trap-coloured preset), so reset them to defaults unless the preset sets them.
   // The ground is staging and is left as you set it.
-  state.setMany({ ...PRESET_RESET, ...b.v });
+  state.setMany({ ...(fresh ? FRESH : {}), ...PRESET_RESET, ...b.v });
   if (b.env) applyEnv(proceduralEnv(b.env), b.v.envMode || 2); // the sky the scene was made with
+  setHome();
   toast(`Preset: ${b.label}`);
+}
+presetSel.addEventListener('change', () => applyPreset(presetSel.value));
+// The same presets as pictures.
+const gallery = new PresetGallery({
+  stage: $('stage'), presets: BIOMES, dir: F.thumbs || 'thumbs/', version: VERSION,
+  groups: presetGroups.map(([label, test]) => [label, Object.keys(BIOMES).filter(test)]).filter(g => g[1].length),
+  onPick: key => applyPreset(key, true), current: () => presetSel.value,
 });
+const galleryBtn = el('button', 'action-btn sm', 'Browse Pictures…');
+galleryBtn.title = 'See every preset as a picture';
+galleryBtn.addEventListener('click', () => gallery.open());
 panel.group('presets').append(presetSel);
+if (F.thumbs) panel.group('presets').append(galleryBtn);
 
 // Import a Mandelbulber settings file (.fract / .txt). Formula, camera and
 // fractal transform come across exactly; everything approximated is listed.
@@ -253,6 +285,7 @@ panel.group('presets').append(presetSel);
     if (!r.ok) { toast(`Can't import ${f.name}: ${r.error}`, 6000); return; }
     pushHistory();
     state.setMany({ ...PRESET_RESET, ...r.params });
+    setHome();
     presetSel.value = '';
     const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
     dlg.innerHTML = `<h3>Imported ${esc(f.name)}</h3><p>${esc(r.formula)}: formula, iterations, fractal position / rotation and camera match Mandelbulber exactly.</p>`
@@ -634,7 +667,15 @@ const mutGrid = new MutationGrid({
   onPick: (values, full) => { pushHistory(); state.setMany(values); },
   onClose: () => { renderer.resetLive(); lastSig = ''; },
 });
-gridBtn.addEventListener('click', () => { if (seq.playing) seq.stop?.(); mutGrid.open(); });
+const openGrid = (simple) => { if (seq.playing) seq.stop?.(); gallery.close(); mutGrid.open(simple); };
+gridBtn.addEventListener('click', () => openGrid(false));
+simpleBar = buildBar($('stage'), {
+  presets: () => gallery.open(),
+  more: () => openGrid(true),
+  evolve: () => evolveBtn.click(),
+  surprise: () => rebirthBtn.click(),
+  view: () => { pushHistory(); state.setMany(viewHome); toast('View reset'); },
+});
 $('footRight').append(copyBtn, row(loadBtn, resetAllBtn), row(saveProjBtn, openProjBtn));
 // Phones: panel sections become tabs under the viewer (after the footers exist).
 // With snicker-kit (the shared snicker02 desktop controls, loaded by the app's index.html) the groups become its
@@ -642,13 +683,18 @@ $('footRight').append(copyBtn, row(loadBtn, resetAllBtn), row(saveProjBtn, openP
 const kit = window.SnickerKit ? initKit({ panel, undo: () => undo(), redo: () => redo(),
   history: () => ({ undo: undoStack.length > 0, redo: redoStack.length > 0 }),
   exportImage: (W, H) => exportCanvas(W, H), resetAll: () => resetAllBtn.click(), random: () => rebirthBtn.click(),
-  openProject: () => openProjBtn.click() }) : null;
+  openProject: () => openProjBtn.click(), simpleBar,
+  // Simple's one-press Save: this view, at least 1920 px on its long side
+  save: async () => {
+    const [w, h] = stageSize(), k = Math.max(1, 1920 / Math.max(w, h)), W = Math.round(w * k), H = Math.round(h * k);
+    return exportCanvas(W, H);
+  } }) : null;
 if (!kit) initMobileTabs({ app: $('app'), panel, stage: $('stage') });
 syncUndoButtons();
 
 evolveBtn.addEventListener('click', () => {
   pushHistory();
-  const m = evolve(state.values);
+  const m = breed(state.values, 1, 0.06)[0];   // checked, like the grid's children: the fractal stays in view
   state.setMany(m);
   toast(`Evolved ${Object.keys(m).length} genes`);
 });
@@ -656,11 +702,12 @@ rebirthBtn.addEventListener('click', () => {
   pushHistory();
   const r = rebirth(state.values);
   state.setMany(r.values);
+  setHome();
   toast(`Rebirth · ${Math.round(r.score.hitFrac * 100)}% surface in view`);
 });
 undoBtn.addEventListener('click', undo);
 redoBtn.addEventListener('click', redo);
-resetAllBtn.addEventListener('click', () => { pushHistory(); state.resetAll(); toast('Reset to defaults'); });
+resetAllBtn.addEventListener('click', () => { pushHistory(); state.resetAll(); setHome(); toast('Reset to defaults'); });
 
 const dlg = $('discDialog');
 function openDiscDialog(title, text, readOnly) {
@@ -695,6 +742,7 @@ $('discLoad').addEventListener('click', () => {
     } else {
       state.setMany(decodeDiscovery(text));
     }
+    setHome();
     dlg.close();
     toast('Loaded');
   } catch (e) {
@@ -724,6 +772,7 @@ $('projectFile').addEventListener('change', async e => {
     const p = parseProject(text);
     pushHistory();
     state.setMany(p.params);
+    setHome();
     seq.fromJSON(p.keyframes);
     rebuildTimeline();
     const envJ = JSON.parse(text).environment;
@@ -750,6 +799,8 @@ if (location.hash.startsWith('#' + BRAND.discoveryPrefix)) {
   state.setMany({ ...PRESET_RESET, ...BIOMES[F.firstPreset].v });
   presetSel.value = F.firstPreset;
 }
+setHome();
+state.onChange(syncViewBtn);
 
 // ── Panel chrome ─────────────────────────────────────────────────────────────
 const app = $('app');
@@ -1253,12 +1304,13 @@ window.addEventListener('keydown', e => {
   if (mod) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space'].includes(e.code)) e.preventDefault();
   if (e.repeat) { keys[e.code] = true; return; }
+  const simple = document.body.classList.contains('sk-simple');
   switch (e.code) {
-    case 'KeyH': toggleUIHidden(); break;
+    case 'KeyH': if (!simple) toggleUIHidden(); break;   // Simple shows no way back
     case 'BracketLeft': setDock('left', !dockOpen('left')); break;
     case 'BracketRight': setDock('right', !dockOpen('right')); break;
-    case 'Space': togglePlay(); break;
-    case 'KeyK': addKeyframe(); break;
+    case 'Space': if (!simple) togglePlay(); break;
+    case 'KeyK': if (!simple) addKeyframe(); break;
     case 'KeyF': autofocusAt(canvas.clientWidth / 2, canvas.clientHeight / 2); break;
     case 'Escape': seq.stop(); syncSeqUI(); break;
     default: break;
@@ -1411,4 +1463,4 @@ if (window.SnickerShelf) {
 }
 
 // Debug / test hook.
-window.__organon = window[BRAND.globalName] = { state, seq, renderer, VERSION, ENGINE_VERSION, mutGrid, formula: F };
+window.__organon = window[BRAND.globalName] = { state, seq, renderer, VERSION, ENGINE_VERSION, mutGrid, gallery, applyPreset, formula: F };

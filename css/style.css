@@ -354,3 +354,42 @@ body.mtabs .app[data-mt="save"] .dock-right .app-credit { display: block !import
 /* snicker-kit: a control's ↺ reset inside its kit field */
 .sk-cell > .reset-btn.sk-acc { width: 18px; height: 18px; padding: 0; font-size: 11px; line-height: 1; border: 0; background: transparent; opacity: .55; }
 .sk-cell > .reset-btn.sk-acc.at-default { opacity: .18; }
+
+/* ── Simple: the bar under the fractal and the preset pictures (ui/simple.js) ── */
+.org-bar { display: none; }
+body.sk-simple .org-bar, body.sk-mysetup .org-bar { position: absolute; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 12; display: flex; gap: 4px; max-width: calc(100% - 16px); padding: 5px; box-sizing: border-box; border-radius: 14px; background: rgba(12,12,20,0.82); border: 1px solid var(--line); }
+body.sk-mysetup .org-bar:not(:has(.org-b:not(.sk-lv-off):not([hidden]))) { display: none; }
+.org-b { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent; color: #eef0ff; font: 600 14px system-ui, -apple-system, "Segoe UI", sans-serif; white-space: nowrap; cursor: pointer; }
+.org-b[hidden] { display: none; }
+.org-b:hover { background: rgba(255,255,255,0.12); }
+.org-b:focus-visible, .pg-t:focus-visible, .pg-x:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.org-b svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+body.sk-simple .toast, body.sk-mysetup .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
+body.sk .sk-toast { bottom: 84px; }
+body.sk-simple .attribution-box, body.sk-mysetup .attribution-box { bottom: auto; top: 10px; right: 10px; max-width: calc(100% - 20px); box-sizing: border-box; white-space: normal; text-align: right; }
+.mut-simple .mut-adv, .mut-simple .mut-cell:not(.parent) .mut-tag { display: none; }
+.mut-simple .mut-title { text-transform: none; letter-spacing: 0; font-size: 1rem; color: #fff; margin-right: auto; }
+.mut-simple .mut-note { font-size: 0.8rem; color: #c9cbe0; }
+.mut-simple .mut-bar .action-btn { min-height: 38px; font-size: 0.8rem; text-transform: none; letter-spacing: 0; }
+.pg { position: absolute; inset: 0; z-index: 31; display: flex; flex-direction: column; background: #0b0b14; color: #eef0ff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.pg.hidden { display: none; }
+.pg-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); font-size: 16px; }
+.pg-x { width: 40px; height: 40px; border: 0; border-radius: 10px; background: transparent; color: inherit; font-size: 16px; cursor: pointer; }
+.pg-x:hover { background: rgba(255,255,255,0.12); }
+.pg-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px calc(20px + env(safe-area-inset-bottom)); touch-action: pan-y; }
+.pg-g h3 { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: #b9bcd8; }
+.pg-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.pg-t { display: flex; flex-direction: column; justify-content: flex-start; min-height: 44px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: 10px; background: #1b1b2a; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pg-t:hover { border-color: rgba(255,255,255,0.45); }
+.pg-t.cur { border-color: var(--indigo); }
+.pg-t img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: cover; background: #000; }
+.pg-t span { padding: 7px 9px 8px; font-size: 13px; line-height: 1.3; }
+@media (max-width: 760px) and (orientation: portrait) {
+  body.sk-simple .org-bar, body.sk-mysetup .org-bar { width: calc(100% - 16px); gap: 0; bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .org-b { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 4px; min-height: 58px; padding: 6px 2px; font-size: 11.5px; white-space: normal; line-height: 1.15; }
+  .org-b svg { width: 22px; height: 22px; }
+  .pg-row { grid-template-columns: repeat(2, 1fr); }
+  body.sk-simple .toast, body.sk-mysetup .toast, body.sk .sk-toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
+  .mut-simple .mut-bar { gap: 6px; }
+  .mut-simple .mut-title { flex: 1 0 100%; }
+}
