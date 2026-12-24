@@ -100,7 +100,9 @@ export function sceneUniforms(v, scaleOverride) {
     u_camUp: cam.up,
     u_camForward: cam.forward,
     u_lens: v.lens,
-    u_dof: v.dofStrength,
+    // Photo Look (1.13.0): the lens opening grows with the focus distance, so a close-up blurs like the whole view did.
+    u_dof: v.photo && v.renderMode === 1 ? v.dofStrength * v.focalDist * 0.2 : v.dofStrength,
+    ...photoUniforms(v),
     u_focalDist: v.focalDist,
     u_maxSteps: v.maxSteps,
     u_detail: v.detail,
@@ -185,12 +187,23 @@ export function sceneUniforms(v, scaleOverride) {
 export function specOf(scene, modeOverride) {
   return {
     f: F.spec(scene.__f ?? null),
-    mode: (modeOverride ?? scene.__mode) | 0, mat: !!scene.__mat, xl: !!scene.__xl, rep: !!scene.__rep, dz: !!scene.__dz, es: !!scene.__es,
+    mode: (modeOverride ?? scene.__mode) | 0, mat: !!scene.__mat, xl: !!scene.__xl, rep: !!scene.__rep, dz: !!scene.__dz, es: !!scene.__es, ph: !!scene.__ph && ((modeOverride ?? scene.__mode) | 0) === 1, // Photo uses the one-loop tracer (ONE_MAP) in every app; otherwise that is for lean formulas only.
+    ng: (!!F.lean || (!!scene.__ph && ((modeOverride ?? scene.__mode) | 0) === 1)) && !(scene.u_groundType | 0),
   };
 }
 
 export function specKey(sp) {
-  return `${F.specKey(sp.f)}|m${sp.mode}${sp.mat ? '|mat' : ''}${sp.xl ? '|xl' : ''}${sp.rep ? '|rep' : ''}${sp.dz ? '|dz' : ''}${sp.es ? '|es' : ''}`;
+  return `${F.specKey(sp.f)}|m${sp.mode}${sp.mat ? '|mat' : ''}${sp.xl ? '|xl' : ''}${sp.rep ? '|rep' : ''}${sp.dz ? '|dz' : ''}${sp.es ? '|es' : ''}${sp.ng ? '|ng' : ''}${sp.ph ? '|ph' : ''}`;
+}
+
+function photoUniforms(v) {
+  const on = !!v.photo && v.renderMode === 1, f = Math.max(v.focalDist || 1, 1e-6);
+  return {
+    __ph: on, __grain: on ? v.phGrain ?? 0 : 0,
+    u_phTop: hexToRgb(v.phTop || '#8fa37a'), u_phBot: hexToRgb(v.phBot || '#1c2418'),
+    u_phBokeh: v.phBokeh ?? 0, u_phDisc: v.phDisc ?? 1, u_phGlow: v.phGlow ?? 0, u_phDeep: Math.max(1e-6, (v.phDeep ?? 0.03) * f),
+    u_phFlesh: hexToRgb(v.phFlesh || '#ffb38a'), u_phSkin: v.phSkin ?? 0, u_phSkinF: 90 / f, u_phWet: v.phWet ?? 0,
+  };
 }
 
 export class Renderer {
@@ -220,7 +233,7 @@ export class Renderer {
     this.programs = new Map(); // key → { ready, prog?, pending?, error? }
     this.display = compileProgram(gl, VERT, DISPLAY_FRAG);
     // The formula's default program is built synchronously so first paint is immediate.
-    const sp0 = { f: F.defaultSpec, mode: 0, mat: false, xl: false, rep: false, dz: false };
+    const sp0 = { f: F.defaultSpec, mode: 0, mat: false, xl: false, rep: false, dz: false, es: false, ng: !!F.lean };
     this.programs.set(specKey(sp0), { ready: true, prog: compileProgram(gl, VERT, fractalFrag(sp0, { texLod: this.texLod, mode: 0 })) });
     // Single oversized triangle covers the viewport.
     this.quad = gl.createBuffer();
@@ -394,10 +407,10 @@ export class Renderer {
     deleteTarget(this.gl, this.live.a);
     deleteTarget(this.gl, this.live.b);
     [this.live.a, this.live.b] = this.makeAccumPair(w, h);
-    this.live.w = w; this.live.h = h; this.live.samples = 0;
+    this.live.w = w; this.live.h = h; this.live.samples = 0; this.live.row = 0;
   }
 
-  resetLive() { this.live.samples = 0; }
+  resetLive() { this.live.samples = 0; this.live.row = 0; }
 
   // Draw one sample of `scene` into `dst`, blending with `src`. Returns false
   // (and draws nothing) if the scene's program is still compiling.
@@ -418,7 +431,7 @@ export class Renderer {
     this.gradKey = scene.__grad;
   }
 
-  drawSample(scene, dst, src, { resolution, offset, sampleIndex }) {
+  drawSample(scene, dst, src, { resolution, offset, sampleIndex, rows }) {
     const prog = this.program(scene);
     if (!prog) return false;
     const gl = this.gl;
@@ -453,12 +466,14 @@ export class Renderer {
       u_blend: 1 / (sampleIndex + 1),
       u_sampleIndex: sampleIndex,
     });
+    if (rows) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, rows[0], rows[2] || dst.w, rows[1]); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (rows) gl.disable(gl.SCISSOR_TEST);
     return true;
   }
 
   // Tone-map an accumulation texture into `dst` (null = canvas).
-  drawDisplay(srcTex, dst, tonemap = 0) {
+  drawDisplay(srcTex, dst, tonemap = 0, grain = 0, off = [0, 0]) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.fb : null);
     if (dst) gl.viewport(0, 0, dst.w, dst.h);
@@ -466,21 +481,27 @@ export class Renderer {
     gl.useProgram(this.display.prog);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
-    setUniforms(gl, this.display, { u_tex: 0, u_tonemap: tonemap });
+    setUniforms(gl, this.display, { u_tex: 0, u_tonemap: tonemap, u_grain: grain, u_grainOff: off });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   // One live progressive step. Returns true if a new sample was drawn.
-  stepLive(scene, maxSamples) {
+  // `pixels` (optional, 1.9.0): draw at most about that many this time; a sample then takes several calls and
+  // the result is true only once it is whole.
+  stepLive(scene, maxSamples, pixels = 0) {
     const L = this.live;
     const cap = Math.min(maxSamples, this.fmt.maxSamples);
     if (L.samples >= cap) return false;
-    if (!this.drawSample(scene, L.b, L.a, { resolution: [L.w, L.h], offset: [0, 0], sampleIndex: L.samples })) return false;
-    L.tonemap = scene.__tonemap | 0;
+    const from = L.row || 0, n = pixels ? Math.min(L.h - from, Math.max(8, Math.ceil(pixels / L.w))) : L.h - from, rows = n < L.h ? [from, n] : null;
+    if (!this.drawSample(scene, L.b, L.a, { resolution: [L.w, L.h], offset: [0, 0], sampleIndex: L.samples, rows })) return false;
+    this.drawn = n * L.w;
+    if (from + n < L.h) { L.row = from + n; return false; }
+    L.row = 0;
+    L.tonemap = scene.__tonemap | 0; L.grain = scene.__mode === 1 ? scene.__grain || 0 : 0;
     [L.a, L.b] = [L.b, L.a];
     L.samples++;
     return true;
   }
 
-  presentLive() { this.drawDisplay(this.live.a.tex, null, this.live.tonemap | 0); }
+  presentLive() { this.drawDisplay(this.live.a.tex, null, this.live.tonemap | 0, this.live.grain || 0); }
 }

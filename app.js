@@ -7,10 +7,9 @@
 import { State } from './engine/state.js';
 import { Renderer, sceneUniforms } from './engine/renderer.js';
 import { Sequencer, MODE } from './engine/sequencer.js';
-import { cameraBasis } from './engine/camera.js';
+import { cameraBasis, pixelRay } from './engine/camera.js';
 import { probePixel, pickPixel, makeDE, marchInfo, suggestVolumeShell } from './engine/de.js';
 import { ENV_PRESETS, proceduralEnv, imageEnv, looksLikePanorama } from './engine/environment.js';
-import { pixelRay, lightWorldPos, extraLightPos } from './engine/camera.js';
 import { renderImage, canvasToPngBlob, downloadBlob, stamp, Cancelled } from './engine/export.js';
 import { ZipWriter } from './engine/zip.js';
 import { gradientSpec, drawGradientPreview, GRADIENTS, IRIS_GRADIENT, encodeIrisLut } from './engine/gradients.js';
@@ -21,14 +20,16 @@ const PARAM_DEF = paramDefaults();
 import { rebirth, encodeDiscovery, decodeDiscovery, makeProject, parseProject } from './engine/presets.js';
 import { F, brand } from './engine/formula.js';
 import { wrapPi, clamp } from './engine/vec.js';
+import { photoValues, focusDistance, meter, PHOTO_KEYS } from './engine/photo.js';
 import { Panel } from './ui/panel.js';
 import { MutationGrid, breed } from './ui/mutation.js';
 import { initMobileTabs } from './ui/mobiletabs.js';
 import { initKit } from './ui/kitglue.js';
+import { setupLights } from './ui/lights.js';
 import { PresetGallery, buildBar } from './ui/simple.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.8.0';
+export const ENGINE_VERSION = '1.14.0';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
@@ -207,6 +208,49 @@ state.onChange(id => {
 });
 rebuildTimeline();
 
+// ── Photo Look (1.13.0) ──────────────────────────────────────────────────────
+// One press: path traced, moved in close, lit from the side, focused, with a soft backdrop (engine/photo.js). It
+// stays on when you pick another preset or a new fractal; a second press puts the earlier view and look back.
+const photoOn = () => !!state.values.photo && state.values.renderMode === 1;
+const photoAspect = () => { const [w, h] = stageSize(); return Math.max(0.45, Math.min(2.4, w / h)); };
+let beforePhoto = null, focusPoint = null, metering = false;
+function enterPhoto(remember = true) {
+  if (remember) beforePhoto = Object.fromEntries([...PHOTO_KEYS, ...VIEW_KEYS].map(k => [k, state.values[k]]));
+  focusPoint = null; metering = true;
+  state.setMany(photoValues(state.values, { aspect: photoAspect() }));
+}
+function leavePhoto() {
+  state.setMany(beforePhoto || { ...Object.fromEntries(PHOTO_KEYS.map(k => [k, PARAM_DEF[k]])), dist: PARAM_DEF.dist, targetX: 0, targetY: 0, targetZ: 0 });
+  beforePhoto = null; focusPoint = null;
+}
+function togglePhoto() {
+  if (seq.playing) seq.stop();
+  pushHistory();
+  if (photoOn()) { leavePhoto(); toast('Photo off'); } else { enterPhoto(); toast(`Photo: it clears up while you hold still. ${matchMedia('(pointer: coarse)').matches ? 'Double-tap' : 'Double-click'} to focus`, 3500); }
+  setHome();
+}
+// A new scene arrived while Photo was on: photograph that one.
+function rephoto(was) { if (was && !photoOn()) enterPhoto(); else if (!was && photoOn()) beforePhoto = null; }
+const syncPhotoBtn = () => { const b = simpleBar && simpleBar.btn.photo; if (b) { b.setAttribute('aria-pressed', String(photoOn())); b.classList.toggle('on', photoOn()); } };
+// The focus follows the subject: the point you double-clicked, or what the middle of the view shows.
+let focusSig = -1;
+function followFocus() {
+  if (!photoOn() || !state.values.phAuto || seq.playing || recorder || focusSig === state.version) return;
+  const v = state.values, eye = cameraBasis(v).eye;
+  const t = focusPoint ? Math.hypot(...focusPoint.map((x, i) => x - eye[i])) : focusDistance(v, photoAspect());
+  if (t > 0 && Math.abs(t - v.focalDist) > 0.004 * t) state.set('focalDist', t, 'auto');
+  focusSig = state.version;
+}
+// The exposure is measured once per new photo, from its first few samples.
+function meterPhoto() {
+  if (!metering || !photoOn() || recorder || renderer.live.samples < 6) return;
+  metering = false;
+  const gl = renderer.gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const k = meter(px); if (Math.abs(k - 1) > 0.08) state.set('brightness', state.values.brightness * k, 'auto');
+}
+const photoSamples = (v, n) => v.photo && v.renderMode === 1 ? Math.max(n, 128) : n;   // lens blur and soft light need more
+
 // ── View / style extras ──────────────────────────────────────────────────────
 const resetViewBtn = el('button', 'action-btn', 'Reset View');
 resetViewBtn.addEventListener('click', () => {
@@ -242,13 +286,16 @@ function applyPreset(key, fresh = false) {
   const b = BIOMES[key];
   if (!b) return;
   presetSel.value = key;
+  const wasPhoto = state.values.photo && state.values.renderMode === 1;
   pushHistory();
+  if (wasPhoto) leavePhoto();   // a preset that only names what it changes starts from the normal look, not from Photo's
   // Colouring controls added after a preset was written would otherwise keep
   // whatever the previous scene had (e.g. fold-count stripes leaking into a
   // trap-coloured preset), so reset them to defaults unless the preset sets them.
   // The ground is staging and is left as you set it.
   state.setMany({ ...(fresh ? FRESH : {}), ...PRESET_RESET, ...b.v });
   if (b.env) applyEnv(proceduralEnv(b.env), b.v.envMode || 2); // the sky the scene was made with
+  rephoto(wasPhoto);
   setHome();
   toast(`Preset: ${b.label}`);
 }
@@ -674,13 +721,17 @@ simpleBar = buildBar($('stage'), {
   more: () => openGrid(true),
   evolve: () => evolveBtn.click(),
   surprise: () => rebirthBtn.click(),
+  photo: () => togglePhoto(),
   view: () => { pushHistory(); state.setMany(viewHome); toast('View reset'); },
 });
+state.onChange(id => { if (id === 'photo' || id === 'renderMode') syncPhotoBtn(); });
+syncPhotoBtn();
 $('footRight').append(copyBtn, row(loadBtn, resetAllBtn), row(saveProjBtn, openProjBtn));
 // Phones: panel sections become tabs under the viewer (after the footers exist).
 // With snicker-kit (the shared snicker02 desktop controls, loaded by the app's index.html) the groups become its
 // palettes (desktop) and tabs (phones); without it, the docks and Organon's own phone tabs.
-const kit = window.SnickerKit ? initKit({ panel, undo: () => undo(), redo: () => redo(),
+const lights = setupLights({ state, stage: $('stage'), canvas, el, toast, pushHistory: () => pushHistory() });
+const kit = window.SnickerKit ? initKit({ panel, lightsBtn: lights.button, undo: () => undo(), redo: () => redo(),
   history: () => ({ undo: undoStack.length > 0, redo: redoStack.length > 0 }),
   exportImage: (W, H) => exportCanvas(W, H), resetAll: () => resetAllBtn.click(), random: () => rebirthBtn.click(),
   openProject: () => openProjBtn.click(), simpleBar,
@@ -689,6 +740,7 @@ const kit = window.SnickerKit ? initKit({ panel, undo: () => undo(), redo: () =>
     const [w, h] = stageSize(), k = Math.max(1, 1920 / Math.max(w, h)), W = Math.round(w * k), H = Math.round(h * k);
     return exportCanvas(W, H);
   } }) : null;
+if (!kit) $('ui')?.append(lights.button);
 if (!kit) initMobileTabs({ app: $('app'), panel, stage: $('stage') });
 syncUndoButtons();
 
@@ -700,8 +752,11 @@ evolveBtn.addEventListener('click', () => {
 });
 rebirthBtn.addEventListener('click', () => {
   pushHistory();
+  const wasPhoto = photoOn();
+  if (wasPhoto) leavePhoto();   // find the new fractal from the normal distance, then move in
   const r = rebirth(state.values);
   state.setMany(r.values);
+  rephoto(wasPhoto);
   setHome();
   toast(`Rebirth · ${Math.round(r.score.hitFrac * 100)}% surface in view`);
 });
@@ -887,15 +942,30 @@ var recInfoReady = true;
 $('saveRes').addEventListener('change', syncRecInfo);
 new ResizeObserver(() => syncRecInfo()).observe(canvas);
 
+function renderStill(v, W, H) {
+  const label = `Rendering ${W}×${H} · ${Math.min(photoSamples(v, v.exportSamples), renderer.sampleCap)} spp`;
+  showProgress(label);
+  let t0 = 0, p0 = 0;
+  const left = p => {   // time left, once there is enough to go by
+    const now = performance.now(); if (!t0) { t0 = now; p0 = p; }
+    if (p >= 1 || now - t0 < 2000 || p - p0 < 0.01) return '';
+    const s = (now - t0) / (p - p0) * (1 - p) / 1000;
+    return s < 60 ? ` · ${Math.max(5, Math.ceil(s / 5) * 5)} s left` : ` · ${Math.ceil(s / 60)} min left`;
+  };
+  return renderImage(renderer, sceneUniforms(v, effectiveScale(v, performance.now())), W, H, photoSamples(v, v.exportSamples), {
+    onProgress: p => { $('progressLabel').textContent = label + left(p); setProgress(p); },
+    onCompile: () => { $('progressLabel').textContent = 'Building the shader…'; },
+    isCancelled: () => cancelRequested,
+  });
+}
+
 // A finished, multi-sample render at W × H (the snicker-kit Export panel uses it).
 async function exportCanvas(W, H) {
   if (busy) throw new Error('busy');
   const v = { ...state.values };
   busy = true;
-  showProgress(`Rendering ${W}×${H} · ${Math.min(v.exportSamples, renderer.sampleCap)} spp`);
   try {
-    const scene = sceneUniforms(v, effectiveScale(v, performance.now()));
-    return await renderImage(renderer, scene, W, H, v.exportSamples, { onProgress: setProgress, isCancelled: () => cancelRequested });
+    return await renderStill(v, W, H);
   } finally { busy = false; hideProgress(); renderer.resetLive(); }
 }
 
@@ -904,10 +974,8 @@ async function saveImage() {
   const [W, H] = exportSize();
   const v = { ...state.values };
   busy = true;
-  showProgress(`Rendering ${W}×${H} · ${Math.min(v.exportSamples, renderer.sampleCap)} spp`);
   try {
-    const scene = sceneUniforms(v, effectiveScale(v, performance.now()));
-    const out = await renderImage(renderer, scene, W, H, v.exportSamples, { onProgress: setProgress, isCancelled: () => cancelRequested });
+    const out = await renderStill(v, W, H);
     downloadBlob(await canvasToPngBlob(out), `${FILE}-${W}x${H}-${stamp()}.png`);
     toast('Saved');
   } catch (e) {
@@ -1196,6 +1264,7 @@ function autofocusAt(px, py) {
   const v = state.values;
   const t = probePixel(v, px, py, canvas.clientWidth, canvas.clientHeight);
   if (t < 0) { toast('No surface there'); return; }
+  if (photoOn()) { const cam = cameraBasis(v), rd = pixelRay(cam, v.lens, px, canvas.clientHeight - py, canvas.clientWidth, canvas.clientHeight); focusPoint = cam.eye.map((x, i) => x + rd[i] * t); }
   state.set('focalDist', t);
   toast(`Focus ${t.toFixed(3)}` + (v.dofStrength > 0 ? '' : ' · raise Depth Focus to see it'));
 }
@@ -1204,7 +1273,6 @@ canvas.addEventListener('dblclick', e => { if (performance.now() - synthDblAt > 
 // ── Click tools (View & Navigation › Click Tools) ───────────────────────────
 // A click without a drag runs the selected tool: put a light just off the
 // surface you clicked, or zoom ×2 into that point. Drags still orbit.
-const LIGHT_KEYS = { 1: ['lightX', 'lightY', 'lightZ', 'lightRelative', null, 'Main light'], 2: ['light2X', 'light2Y', 'light2Z', 'light2Relative', 'light2On', 'Light 2'], 3: ['light3X', 'light3Y', 'light3Z', 'light3Relative', 'light3On', 'Light 3'] };
 // A click is one pointer pressed and released within 4 px (10 px for touch).
 // A second finger (pinch / two-finger pan) cancels it.
 let clickDown = null, clickMulti = false;
@@ -1218,28 +1286,17 @@ canvas.addEventListener('pointerup', e => {
   if (!clickDown || clickDown.id !== e.pointerId) return;
   const d = clickDown, multi = clickMulti; clickDown = null; clickMulti = false;
   if (multi || Math.hypot(e.clientX - d.x, e.clientY - d.y) > (d.touch ? 10 : 4)) return;
+  if (lights.click(e.offsetX, e.offsetY)) return;
   const mode = state.values.clickMode | 0;
   if (mode) clickTool(mode, e.offsetX, e.offsetY);
 });
 
 function clickTool(mode, px, py) {
+  if (mode >= 1 && mode <= 3) { lights.place(mode, px, py); return; }
   const v = state.values;
   const hit = pickPixel(v, px, py, canvas.clientWidth, canvas.clientHeight);
   if (!(hit.t >= 0)) { toast('No surface there'); return; }
-  if (mode >= 1 && mode <= 3) {
-    const [kx, ky, kz, kRel, kOn, name] = LIGHT_KEYS[mode];
-    const off = (v.lightPlace ?? 0.3) * hit.t;
-    let P = [hit.p[0] + hit.n[0] * off, hit.p[1] + hit.n[1] * off, hit.p[2] + hit.n[2] * off];
-    if (v[kRel]) { // stored as a camera-space offset (+X right, +Y up, +Z back)
-      const c = hit.cam, q = [P[0] - c.eye[0], P[1] - c.eye[1], P[2] - c.eye[2]];
-      const dt = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-      P = [dt(q, c.right), dt(q, c.up), -dt(q, c.forward)];
-    }
-    pushHistory();
-    state.setMany({ [kx]: P[0], [ky]: P[1], [kz]: P[2], ...(kOn ? { [kOn]: true } : {}) });
-    toast(`${name} placed ${off.toPrecision(2)} off the surface`);
-    flashMarkers();
-  } else if (mode === 4) {
+  if (mode === 4) {
     // Keep the eye, look at the clicked point, halve the distance to it.
     const e0 = hit.eye, t = hit.p;
     const o = [e0[0] - t[0], e0[1] - t[1], e0[2] - t[2]];
@@ -1249,37 +1306,6 @@ function clickTool(mode, px, py) {
     state.setMany({ targetX: t[0], targetY: t[1], targetZ: t[2], rotY: a, rotX: b, dist: d1, ...(d1 < 0.05 && !v.deepZoom ? { deepZoom: true } : {}) });
     toast(`Zoom ×${(5 / d1).toPrecision(3)}` + (d1 < 0.05 && !v.deepZoom ? ' · Deep Zoom on' : ''));
   }
-}
-
-// Light markers: where each light is, shown while a light tool is selected
-// (and briefly after placing one).
-const markerLayer = el('div', 'light-markers');
-$('stage').append(markerLayer);
-const markers = [1, 2, 3].map(n => { const m = el('div', 'light-marker', n === 1 ? 'L' : 'L' + n); markerLayer.append(m); return m; });
-let markerFlashUntil = 0;
-function flashMarkers() { markerFlashUntil = performance.now() + 2500; }
-function updateMarkers() {
-  const v = state.values, mode = v.clickMode | 0;
-  const show = (mode >= 1 && mode <= 3) || performance.now() < markerFlashUntil;
-  markerLayer.style.display = show ? '' : 'none';
-  if (!show) return;
-  const cam = cameraBasis(v), w = canvas.clientWidth, h = canvas.clientHeight, s0 = Math.min(w, h);
-  const pos = [lightWorldPos(v, cam), extraLightPos(v, cam, 2), extraLightPos(v, cam, 3)];
-  const on = [true, !!v.light2On, !!v.light3On];
-  const cols = [v.lightColor, v.light2Color, v.light3Color];
-  markers.forEach((m, i) => {
-    const q = [pos[i][0] - cam.eye[0], pos[i][1] - cam.eye[1], pos[i][2] - cam.eye[2]];
-    const x = q[0] * cam.right[0] + q[1] * cam.right[1] + q[2] * cam.right[2];
-    const y = q[0] * cam.up[0] + q[1] * cam.up[1] + q[2] * cam.up[2];
-    const z = q[0] * cam.forward[0] + q[1] * cam.forward[1] + q[2] * cam.forward[2];
-    const visible = on[i] && z > 1e-9;
-    m.style.display = visible ? '' : 'none';
-    if (!visible) return;
-    m.style.left = `${w / 2 + x / z * v.lens * s0}px`;
-    m.style.top = `${h / 2 - y / z * v.lens * s0}px`;
-    m.style.borderColor = cols[i] || '#fff';
-    m.classList.toggle('active', i + 1 === mode);
-  });
 }
 
 // Deep Zoom hint: once, when the view gets closer than the classic surface
@@ -1347,6 +1373,19 @@ canvas.addEventListener('webglcontextrestored', () => {
 });
 
 // ── Main loop ───────────────────────────────────────────────────────────────
+// Pace (1.9.0, for formulas with `lean: true`): a pixel budget per frame that follows this GPU's measured speed.
+// While the picture changes, the live view renders at the size that fits the budget; once it is still, it renders at
+// full size, a band of rows at a time, so the page never stalls.
+const pace = { px: 200000, used: 0, moved: 0, sig: '', scale: 1 };
+const pacePix = new Uint8Array(4);
+function paceTick(t0) {
+  const gl = renderer.gl;                                        // reading a pixel waits for the GPU, so the time is the real one;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);                      // the browser's own frame timing hides a growing backlog
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pacePix);
+  const ms = performance.now() - t0, full = pace.used >= pace.px * 0.8, goal = 18;
+  if (ms > goal * 1.25) pace.px *= Math.max(0.2, goal / ms); else if (full && ms < goal * 0.75) pace.px *= Math.min(1.6, goal / Math.max(ms, 1));
+  pace.px = Math.min(8e6, Math.max(6000, pace.px)); pace.used = 0;
+}
 let last = performance.now(), lastSig = '', lastBaseSig = '', lastChange = 0, hudTimer = 0;
 
 function frame(now) {
@@ -1385,11 +1424,21 @@ function frame(now) {
     canvas.width = sw;
     canvas.height = sh;
   }
-  const lw = Math.max(1, Math.round(canvas.width * v.renderScale));
-  const lh = Math.max(1, Math.round(canvas.height * v.renderScale));
+  const eff = effectiveScale(v, now), paced = (F.lean ? v.smoothMove : photoOn()) && !recorder;
+  let rs = v.renderScale;
+  if (paced) {
+    const s = `${state.version}|${eff}|${canvas.width}x${canvas.height}`;
+    if (s !== pace.sig) { if (pace.sig) pace.moved = now; pace.sig = s; }
+    if (now - pace.moved < 220) {
+      const fit = Math.sqrt(pace.px / (canvas.width * canvas.height)), want = Math.max(0.12, Math.min(rs, fit));
+      if (want < pace.scale * 0.88 || want > pace.scale * 1.2 || pace.scale > rs) pace.scale = want;   // hysteresis: no size flicker
+      rs = Math.min(rs, pace.scale);
+    }
+  }
+  const lw = Math.max(1, Math.round(canvas.width * rs));
+  const lh = Math.max(1, Math.round(canvas.height * rs));
   renderer.resizeLive(lw, lh);
 
-  const eff = effectiveScale(v, now);
   const scene = sceneUniforms(v, eff);
 
   // Path tracing previews with the fast surface shader while anything is
@@ -1402,15 +1451,21 @@ function frame(now) {
     let ptReady = false;
     try { ptReady = !!renderer.program(scene, 1); } catch { /* reported by stepLive below */ ptReady = true; }
     previewing = now - lastChange < 180 || !ptReady;
-    if (previewing) { scene.__mode = 0; scene.__tonemap = v.tonemap; }
+    if (now - lastChange > 110) followFocus();
+    if (previewing) { scene.__mode = 0; scene.__tonemap = v.tonemap; if (v.photo) scene.u_dof = 0; }
   }
   const sig = baseSig + (previewing ? '|preview' : '');
   if (sig !== lastSig) { renderer.resetLive(); lastSig = sig; }
 
   try {
-    const drew = renderer.stepLive(scene, previewing ? 1 : v.maxSamples);
+    renderer.drawn = 0;
+    const t0 = performance.now();
+    const drew = renderer.stepLive(scene, previewing ? 1 : liveCap(v), paced ? pace.px : 0);
+    pace.used = renderer.drawn;
     // The recorder only sees frames that are drawn: keep presenting while recording.
     if (drew || recorder) renderer.presentLive();
+    if (drew && metering && !previewing) meterPhoto();
+    if (paced && pace.used) paceTick(t0);
   } catch (e) {
     console.error(e);
     if (scene.__mat) {
@@ -1428,11 +1483,11 @@ function frame(now) {
     }
   }
 
-  updateMarkers();
+  lights.update();
   if (now - hudTimer > 200) {
     hudTimer = now;
     if (!recorder) syncRecInfo(); // keeps the Record summary true to keys / layout
-    const cap = Math.min(v.maxSamples, renderer.sampleCap);
+    const cap = Math.min(liveCap(v), renderer.sampleCap);
     const recTag = recorder ? (recSeq ? `● REC ${Math.min(seq.time, recSeq.dur).toFixed(1)}/${recSeq.dur.toFixed(1)} s · ` : '● REC · ') : '';
     const modeTag = v.renderMode === 1 ? (previewing ? 'PT preview · ' : 'path traced · ') : v.renderMode === 2 ? 'volume · ' : '';
     $('hud').textContent = recTag + (renderer.isCompiling() ? 'compiling shader… · ' : '') + modeTag + `${renderer.live.samples}/${cap} spp · ${lw}×${lh}`;
@@ -1446,6 +1501,7 @@ function frame(now) {
     }
   }
 }
+function liveCap(v) { return photoOn() ? Math.max(v.maxSamples, 256) : v.maxSamples; }
 requestAnimationFrame(frame);
 
 // ── Shared image shelf (snicker02.github.io/shared/bridge.js) ──────────────
@@ -1463,4 +1519,4 @@ if (window.SnickerShelf) {
 }
 
 // Debug / test hook.
-window.__organon = window[BRAND.globalName] = { state, seq, renderer, VERSION, ENGINE_VERSION, mutGrid, gallery, applyPreset, formula: F };
+window.__organon = window[BRAND.globalName] = { state, seq, renderer, VERSION, ENGINE_VERSION, mutGrid, gallery, applyPreset, togglePhoto, formula: F };

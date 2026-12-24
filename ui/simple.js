@@ -9,6 +9,7 @@ const ICON = {
   more: svg('<circle cx="10" cy="10" r="2.6"/><circle cx="4" cy="5" r="1.6"/><circle cx="16" cy="5" r="1.6"/><circle cx="4" cy="15" r="1.6"/><circle cx="16" cy="15" r="1.6"/>'),
   evolve: svg('<path d="M4 16c0-6 4-9 12-12-1 8-4 12-10 12M4 16c2-4 4-6 7-7.5"/>'),
   surprise: svg('<rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7 7h.01M13 7h.01M10 10h.01M7 13h.01M13 13h.01" stroke-width="2.2"/>'),
+  photo: svg('<path d="M3 6.500h3L7.500 4.500h5L14 6.500h3v9H3z"/><circle cx="10" cy="10.800" r="2.800"/>'),
   view: svg('<path d="M4 10a6 6 0 106-6H6M8.5 1.500L6 4l2.5 2.5"/>'),
 };
 
@@ -66,6 +67,7 @@ export function buildBar(stage, actions) {
   add('more', 'More like this', 'See eight variations of this fractal and pick the one you like');
   add('evolve', 'Evolve', 'Change this fractal a little');
   add('surprise', 'Surprise me', 'A brand-new random fractal');
+  if (actions.photo) add('photo', 'Photo', 'Photograph this fractal up close, with real lens blur; press again to go back');
   add('view', 'Reset view', 'Go back to where this fractal started');
   btn.view.hidden = true;
   stage.append(bar);
