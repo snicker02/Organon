@@ -33,6 +33,9 @@ precision highp float;
 varying vec2 v_uv;
 uniform sampler2D u_tex;
 uniform int u_tonemap; // 0 = legacy v1 curve, 1 = filmic (ACES fit) + sRGB gamma
+uniform float u_grain; // Photo Look (1.13.0): film grain, strongest in the mid tones
+uniform vec2 u_grainOff;
+float grainHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
   vec3 col = max(texture2D(u_tex, v_uv).rgb, vec3(0.0));
   if (u_tonemap == 1) {
@@ -40,6 +43,11 @@ void main() {
     col = pow(col, vec3(1.0 / 2.2));
   } else {
     col = pow(col, vec3(0.8));
+  }
+  if (u_grain > 0.0) {
+    vec2 g = gl_FragCoord.xy + u_grainOff;
+    float n = grainHash(g) + grainHash(g + 71.7) - 1.0, y = dot(col, vec3(0.3, 0.59, 0.11));
+    col = clamp(col + n * u_grain * 0.09 * (0.35 + 2.6 * y * (1.0 - y)), 0.0, 1.0);
   }
   gl_FragColor = vec4(col, 1.0);
 }
@@ -97,7 +105,25 @@ uniform int   u_maxSteps;
 uniform float u_detail;
 uniform float u_stepFactor;
 uniform float u_maxStep;       // 0 = off; Mandelbulber caps every march step at 3
-float marchStep(float d) { float s = d * u_stepFactor; return u_maxStep > 0.0 ? min(s, u_maxStep) : s; }
+// HIT_REFINE (1.10.0): a ray that steps from outside the hit distance to inside it searches back to the exact crossing, so
+// every ray stops at the same depth. STEP_SCALE: the formula's own step shortening. Rays get more steps to make up for
+// it (up to MARCH_MAX) and Step AO counts a shortened step as a part of one, so the picture doesn't depend on the step size.
+#ifndef STEP_SCALE
+#define STEP_SCALE 1.0
+#endif
+#ifdef HIT_REFINE
+#define MARCH_MAX 4000
+float stepBy() { return min(u_stepFactor, 1.0); }   // over 1 a step can pass a surface
+float stepShare() { return clamp(STEP_SCALE * stepBy(), 0.1, 1.0); }
+int marchBudget() { return int(min(float(u_maxSteps) / stepShare(), 4000.0)); }
+float stepCount(float n, int i, float d, float raw) { return n + clamp(d * stepBy() / max(raw, 1e-9), 0.0, 1.0); }
+#else
+#define MARCH_MAX 1024
+float stepBy() { return u_stepFactor; }
+int marchBudget() { return u_maxSteps; }
+float stepCount(float n, int i, float d, float raw) { return float(i); }
+#endif
+float marchStep(float d) { float s = d * stepBy(); return u_maxStep > 0.0 ? min(s, u_maxStep) : s; }
 uniform float u_maxDist;
 uniform bool  u_missAsHit;
 uniform int   u_debugView;
@@ -138,6 +164,7 @@ const CORE_GLOBALS = `
 // g_sphCol) while g_colOn is 1; the material "Fold Count" key reads both.
 float g_boxCol;
 float g_sphCol;
+float g_raw;    // the formula's distance before any step limits (HAS_RAW)
 float g_colOn;  // 1 while the current iteration counts toward the colour
 // Exponential smoothing colour (Kali, KboxExpSmooth): the formula calls
 // expSmoothStep(|z|²) once per iteration; map() turns the sum into the colour
@@ -258,15 +285,23 @@ float map(vec3 p, out float trap) {
 }
 #endif
 
+// A formula may shorten its steps for reasons other than a near surface (Borderland: walls between territories). With
+// HAS_RAW it also writes g_raw, its distance without that. Shadows, AO, glow and hits read clearance through this.
+#if defined(HAS_RAW) && !defined(HAS_REP)
+float clearance(float d) { return max(d, g_raw * u_objScale); }
+#else
+float clearance(float d) { return d; }
+#endif
+
 // Tetrahedral normal: 4 DE evaluations instead of 6.
 vec3 getNormal(vec3 p, float e) {
   float tr;
-  const vec2 k = vec2(1.0, -1.0);
-  return normalize(
-    k.xyy * map(p + k.xyy * e, tr) +
-    k.yyx * map(p + k.yyx * e, tr) +
-    k.yxy * map(p + k.yxy * e, tr) +
-    k.xxx * map(p + k.xxx * e, tr));
+  vec3 n = vec3(0.0);
+  for (int i = 0; i < 4; i++) {   // a loop, so the formula is compiled in once, not four times
+    vec3 k = i == 0 ? vec3(1.0, -1.0, -1.0) : i == 1 ? vec3(-1.0, -1.0, 1.0) : i == 2 ? vec3(-1.0, 1.0, -1.0) : vec3(1.0);
+    n += k * clearance(map(p + k * e, tr));
+  }
+  return normalize(n);
 }
 
 float surfaceAO(vec3 p, vec3 n, float scale) {
@@ -274,23 +309,29 @@ float surfaceAO(vec3 p, vec3 n, float scale) {
   for (int i = 0; i < 5; i++) {
     float h = scale * (0.02 + 0.12 * float(i) / 4.0);
     float tr;
-    float d = map(p + n * h, tr);
+    float d = clearance(map(p + n * h, tr));
     occ += (h - d) / h * w;
     w *= 0.6;
   }
   return clamp(1.0 - 0.45 * occ, 0.0, 1.0);
 }
 
+#ifndef SHADOW_STEPS
+#define SHADOW_STEPS 80
+#endif
 float softShadow(vec3 ro, vec3 rd, float maxT, float k, float eps) {
   float res = 1.0;
   float t = eps * 8.0;
-  for (int i = 0; i < 80; i++) {
+  for (int i = 0; i < SHADOW_STEPS; i++) {
     if (t > maxT) break;
+#if defined(HAS_BOUND) && !defined(HAS_REP)
+    if (leftBound(u_objInv * (ro + rd * t - u_objPos) / u_objScale, u_objInv * rd)) break;
+#endif
     float tr;
-    float h = map(ro + rd * t, tr);
-    if (h < eps) return 0.0;
+    float h = map(ro + rd * t, tr), hc = clearance(h);
+    if (hc < eps) return 0.0;
 #ifndef SHADOW_HARD
-    res = min(res, k * h / t);
+    res = min(res, k * hc / t);
 #endif
     t += clamp(h, eps * 2.0, 0.3);
   }
@@ -354,10 +395,14 @@ float groundHeight(vec2 xz) {
 // Distance to the ground. Displaced terrain is Lipschitz-scaled so the march
 // never overshoots a slope.
 float groundDist(vec3 p) {
+#ifdef NO_GROUND
+  return 1e9;
+#else
   if (u_groundType == 0) return 1e9;
   float k = u_groundBump > 0.0 && u_groundType >= 2 && u_groundType <= 4 ? 1.0 / (1.0 + 1.6 * u_groundBump / u_groundScale) : 1.0;
   vec3 q = groundLocal(p);
   return (q.y - groundHeight(q.xz)) * k;
+#endif
 }
 
 #if defined(STRANDED_AS_MISS) && defined(VOL_BY_LENGTH)
@@ -515,6 +560,9 @@ uniform vec2 u_lShadow;  // Light 2 / 3 cast shadows
 
 vec3 xLightPos(int i) { return i == 0 ? u_l2Pos : u_l3Pos; }
 vec3 xLightCol(int i) { return i == 0 ? u_l2Col : u_l3Col; }
+#ifdef ONE_MAP
+vec2 g_xsh;   // their shadows, found by the main loop
+#endif
 
 // Diffuse + specular from the extra lights at a surface point.
 vec3 extraLights(vec3 p, vec3 n, vec3 rd, float eN, vec3 diffAlb, vec3 specCol, float shin, bool allowShadow) {
@@ -527,7 +575,11 @@ vec3 extraLights(vec3 p, vec3 n, vec3 rd, float eN, vec3 diffAlb, vec3 specCol, 
     float diff = max(dot(n, L), 0.0);
     if (diff <= 0.0) continue;
     float sh = 1.0;
+#ifdef ONE_MAP
+    sh = i == 0 ? g_xsh.x : g_xsh.y;
+#else
     if (allowShadow && (i == 0 ? u_lShadow.x : u_lShadow.y) > 0.5) sh = softShadow(p + n * eN * 2.0, L, min(ld, 20.0), u_shadowSoft, eN);
+#endif
     float spec = pow(max(dot(reflect(rd, n), L), 0.0), shin);
     sum += xLightCol(i) * (diffAlb * diff + specCol * spec) * sh;
   }
@@ -539,6 +591,9 @@ vec3 extraLights(vec3 p, vec3 n, vec3 rd, float eN, vec3 diffAlb, vec3 specCol, 
 // and contact AO, environment light, reflections of the fractal and sky for
 // water / mirror, then a distance haze into the sky so there is no hard horizon.
 vec3 shadeGround(vec3 p, vec3 rd, float t, vec3 bg) {
+#ifdef NO_GROUND
+  return bg;
+#else
   vec3 n = groundNormal(p, t);
   vec3 alb = groundAlbedo(p, t);
 #ifdef DEEP_ZOOM
@@ -587,6 +642,7 @@ vec3 shadeGround(vec3 p, vec3 rd, float t, vec3 bg) {
     col += pow(max(dot(reflect(rd, n), L), 0.0), 120.0) * sh * u_lightColor * refl * 2.0; // sun glint
   }
   return mix(col, bg, 1.0 - exp(-u_groundFade * t * 0.05));
+#endif
 }
 
 vec3 heat(float x) {
@@ -892,8 +948,99 @@ void main() {
 #endif
   bool hit = false, exhausted = true, onGround = false;
 
-  for (int i = 0; i < 1024; i++) {
-    if (i >= u_maxSteps) break;
+#ifdef ONE_MAP
+  // The march, the normal, the AO taps and the shadow ray share one loop with a single map() call. Direct3D's shader
+  // compiler inlines the whole formula at every call and its build time grows steeply with that (24 s → under 1 s).
+  int ph = 0, k = 0;
+  float w1 = 1.0, st = 0.0, m_eN = 0.0, m_occ = 0.0, m_sh = 1.0;
+  vec3 m_P = vec3(0.0), m_n = vec3(0.0), m_L = vec3(0.0), kv = vec3(0.0);
+  float m_ld = 0.0, m_lo = 0.0, m_hi = -1.0;
+#ifdef HAS_XLIGHTS
+  int m_li = 0; vec3 m_shs = vec3(1.0);   // light whose shadow ray is running; shadows of lights 1 to 3
+#endif
+  for (int i = 0; i < MARCH_MAX + 300; i++) {
+    vec3 q = ro + rd * t;
+    float h = 0.0;
+    if (ph == 1) {
+      kv = k == 0 ? vec3(1.0, -1.0, -1.0) : k == 1 ? vec3(-1.0, -1.0, 1.0) : k == 2 ? vec3(-1.0, 1.0, -1.0) : vec3(1.0);
+      q = m_P + kv * m_eN;
+    } else if (ph == 2) {
+      h = (1.0 + t * 0.05) * (0.02 + 0.03 * float(k));
+      q = m_P + m_n * h;
+    } else if (ph == 3) q = m_P + m_n * m_eN * 2.0 + m_L * st;
+    float tr1;
+    float d = map(q, tr1), dc = clearance(d);
+    bool lightDone = false;
+    if (ph == 0) {
+      trap = tr1;
+      if (u_volumetric > 0.0) { vec3 dl = u_lightPos - q; vol += min(d, 0.08) * u_volumetric / (1.0 + dot(dl, dl) * 2.0);
+#ifdef HAS_XLIGHTS
+        vec3 d2 = u_l2Pos - q, d3 = u_l3Pos - q;
+        xvol += (u_lOn.x * u_l2Col / (1.0 + dot(d2, d2) * 2.0) + u_lOn.y * u_l3Col / (1.0 + dot(d3, d3) * 2.0)) * min(d, 0.08) * u_volumetric;
+#endif
+      }
+      float e = eps0 * (1.0 + t * 0.1);
+#ifdef HIT_PIX
+      e = max(e, t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+#ifdef HIT_REFINE
+      if (dc < e && t - m_lo > 0.25 * e) { m_hi = t; t = 0.5 * (m_lo + t); }
+      else if (dc >= e && m_hi - t > 0.25 * e) { m_lo = t; t = 0.5 * (t + m_hi); }
+      else if (dc < e || m_hi > 0.0) { hit = true; exhausted = false; }
+#else
+      if (dc < e) { hit = true; exhausted = false; }
+#endif
+      else {
+        m_lo = t; t += marchStep(d); steps = stepCount(steps, i, d, dc);
+        if (t > u_maxDist) { exhausted = false; break; }
+        if (i + 1 >= marchBudget()) { if (u_missAsHit) hit = true; else break; }
+      }
+      if (hit) {
+        ph = 1; m_P = ro + rd * t;
+        m_eN = 0.0004 * (1.0 + t * 0.1) / u_detail;
+#ifdef NORMAL_PIX
+        m_eN = max(m_eN, t * NORMAL_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+        m_L = u_lightPos - m_P; m_ld = length(m_L); m_L /= m_ld; m_ld = min(m_ld, 20.0); st = m_eN * 8.0;
+      }
+    } else if (ph == 1) {
+      m_n += kv * dc; k++;
+      if (k == 4) { m_n = normalize(m_n); k = 0; ph = u_aoStrength > 0.0 ? 2 : 3; }
+    } else if (ph == 2) {
+      m_occ += (h - dc) / h * w1; w1 *= 0.6; k++;
+      if (k == 5) { k = 0; ph = 3; }
+    } else {
+      if (dc < m_eN) { m_sh = 0.0; lightDone = true; }
+      else {
+        m_sh = min(m_sh, u_shadowSoft * dc / st);
+        st += clamp(d, m_eN * 2.0, 0.3); k++;
+        if (k >= SHADOW_STEPS) lightDone = true;
+      }
+    }
+    if (ph == 3) {
+      if (!u_shadows || dot(m_n, m_L) <= 0.0 || st > m_ld) lightDone = true;
+#if defined(HAS_BOUND) && !defined(HAS_REP)
+      if (leftBound(u_objInv * (m_P + m_L * st - u_objPos) / u_objScale, u_objInv * m_L)) lightDone = true;
+#endif
+#ifdef HAS_XLIGHTS
+      if (lightDone) {   // on to the next light that casts shadows
+        if (m_li == 0) m_shs.x = m_sh; else if (m_li == 1) m_shs.y = m_sh; else m_shs.z = m_sh;
+        m_li++;
+        if (m_li == 1 && u_lOn.x * u_lShadow.x < 0.5) m_li = 2;
+        if (m_li == 2 && u_lOn.y * u_lShadow.y < 0.5) m_li = 3;
+        if (!u_shadows || m_li > 2) break;
+        m_L = xLightPos(m_li - 1) - m_P; m_ld = length(m_L); m_L /= m_ld; m_ld = min(m_ld, 20.0);
+        st = m_eN * 8.0; k = 0; m_sh = 1.0;
+      }
+#else
+      if (lightDone) break;
+#endif
+    }
+  }
+#else
+  float m_lo = 0.0, m_hi = -1.0;
+  for (int i = 0; i < MARCH_MAX; i++) {
+    if (i >= marchBudget()) break;
     vec3 p = ro + rd * t;
     float d = map(p, trap);
     float dg = groundDist(p);
@@ -923,7 +1070,20 @@ void main() {
 #endif
     }
 #endif
-#if defined(HIT_PIX)
+#ifdef HIT_REFINE
+#ifdef DEEP_ZOOM
+    float e = min(eps0 * (1.0 + t * 0.1), t * DZ_PIX * 0.5 / u_detail);
+#else
+    float e = eps0 * (1.0 + t * 0.1);
+#ifdef HIT_PIX
+    if (!onGround) e = max(e, t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+#endif
+    if (d < e && t - m_lo > 0.25 * e) { m_hi = t; t = 0.5 * (m_lo + t); continue; }
+    if (d >= e && m_hi - t > 0.25 * e) { m_lo = t; t = 0.5 * (t + m_hi); continue; }
+    if (d < e || m_hi > 0.0) { hit = true; exhausted = false; break; }
+    m_lo = t;
+#elif defined(HIT_PIX) && !defined(DEEP_ZOOM)
     // Hit the fractal's level set about HIT_PIX pixels out: sub-pixel facets (Aktis leaf
     // boxes) blend into one smooth offset surface instead of a staircase that aliases.
     if (d < (onGround ? eps0 * (1.0 + t * 0.1) : max(eps0 * (1.0 + t * 0.1), t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y))))) { hit = true; exhausted = false; break; }
@@ -933,9 +1093,10 @@ void main() {
     if (d < eps0 * (1.0 + t * 0.1)) { hit = true; exhausted = false; break; }
 #endif
     t += marchStep(d);
-    steps = float(i);
+    steps = stepCount(steps, i, d, clearance(d));
     if (t > u_maxDist) { exhausted = false; break; }
   }
+#endif
   // A ray that used every step without converging stalled in a region where
   // the DE plateaus above the hit threshold: optionally shade it as surface.
 #ifdef STRANDED_AS_MISS
@@ -960,7 +1121,7 @@ void main() {
   if (!hit) onGround = false;
 
   if (u_debugView == 1) {
-    vec3 hc = heat(steps / float(u_maxSteps));
+    vec3 hc = heat(steps / float(marchBudget()));
     vec3 prevD = u_blend < 1.0 ? texture2D(u_prev, gl_FragCoord.xy / u_bufferSize).rgb : vec3(0.0);
     gl_FragColor = vec4(mix(prevD, pow(hc, vec3(1.25)), u_blend), 1.0);
     return;
@@ -985,7 +1146,11 @@ void main() {
 #ifdef NORMAL_MIN
     eN = max(eN, NORMAL_MIN);
 #endif
+#ifdef ONE_MAP
+    vec3 n = m_n;
+#else
     vec3 n = getNormal(p, eN);
+#endif
 #ifdef HAS_MAT
     Mat mt = evalSurface(p, n, t, eN, trap, palette(trap * 0.4 + u_colorShift * 10.0)); // bumps n
 #endif
@@ -996,7 +1161,9 @@ void main() {
     float spec = pow(max(dot(reflect(rd, n), lightDir), 0.0), 32.0);
 
     float ao = mix(1.0, 1.0 - steps / float(u_maxSteps), u_stepAO);
-#ifdef DEEP_ZOOM
+#ifdef ONE_MAP
+    ao *= mix(1.0, clamp(1.0 - 0.45 * m_occ, 0.0, 1.0), u_aoStrength);
+#elif defined(DEEP_ZOOM)
     if (u_aoStrength > 0.0) ao *= mix(1.0, surfaceAO(p, n, min(1.0 + t * 0.05, t * 0.3)), u_aoStrength);
 #else
     if (u_aoStrength > 0.0) ao *= mix(1.0, surfaceAO(p, n, 1.0 + t * 0.05), u_aoStrength);
@@ -1004,7 +1171,13 @@ void main() {
     ao = max(ao, 0.0);
 
     float sh = 1.0;
+#if defined(ONE_MAP) && defined(HAS_XLIGHTS)
+    sh = m_shs.x; g_xsh = m_shs.yz;
+#elif defined(ONE_MAP)
+    sh = m_sh;
+#else
     if (u_shadows && diff > 0.0) sh = softShadow(p + n * eN * 2.0, lightDir, min(lightDist, 20.0), u_shadowSoft, eN);
+#endif
 
     vec3 baseCol = palette(trap * 0.4 + u_colorShift * 10.0);
 #ifdef HAS_MAT
@@ -1093,18 +1266,32 @@ bool g_onGround;
 bool traceHit(vec3 ro, vec3 rd, out float t, out float trap) {
   float eps0 = 0.0003 / u_detail;
   t = 0.0; trap = 0.0; g_onGround = false;
-  for (int i = 0; i < 1024; i++) {
+  float m_lo = 0.0, m_hi = -1.0;
+  for (int i = 0; i < MARCH_MAX; i++) {
 #ifdef STRANDED_AS_MISS
-    if (i >= u_maxSteps) { g_onGround = finishOnGround(ro, rd, t); return g_onGround; }
+    if (i >= marchBudget()) { g_onGround = finishOnGround(ro, rd, t); return g_onGround; }
 #else
-    if (i >= u_maxSteps) return u_missAsHit;
+    if (i >= marchBudget()) return u_missAsHit;
 #endif
     vec3 p = ro + rd * t;
     float d = map(p, trap);
     float dg = groundDist(p);
     g_onGround = dg < d;
     d = min(d, dg);
-#if defined(HIT_PIX)
+#ifdef HIT_REFINE
+#ifdef DEEP_ZOOM
+    float e = min(eps0 * (1.0 + t * 0.1), t * DZ_PIX * 0.5 / u_detail);
+#else
+    float e = eps0 * (1.0 + t * 0.1);
+#ifdef HIT_PIX
+    if (!g_onGround) e = max(e, t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+#endif
+    if (d < e && t - m_lo > 0.25 * e) { m_hi = t; t = 0.5 * (m_lo + t); continue; }
+    if (d >= e && m_hi - t > 0.25 * e) { m_lo = t; t = 0.5 * (t + m_hi); continue; }
+    if (d < e || m_hi > 0.0) return true;
+    m_lo = t;
+#elif defined(HIT_PIX)
     if (d < (g_onGround ? eps0 * (1.0 + t * 0.1) : max(eps0 * (1.0 + t * 0.1), t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y))))) return true;
 #elif defined(DEEP_ZOOM)
     if (d < min(eps0 * (1.0 + t * 0.1), t * DZ_PIX * 0.5 / u_detail)) return true;
@@ -1133,17 +1320,248 @@ float shadowVis(vec3 ro, vec3 rd, float maxT, float eps) {
   return 1.0;
 }
 
+#ifdef HAS_PHOTO
+// ═══ Photo Look (1.13.0) ═══════════════════════════════════════════════════
+// A soft backdrop with out-of-focus highlights, light that passes through thin parts, fine surface grain and a wet
+// sheen. The light through thin parts and the surface need the one-loop tracer (ONE_MAP).
+uniform vec3  u_phTop;
+uniform vec3  u_phBot;
+uniform float u_phBokeh;
+uniform float u_phDisc;
+uniform float u_phGlow;
+uniform float u_phDeep;    // world units
+uniform vec3  u_phFlesh;
+uniform float u_phSkin;
+uniform float u_phSkinF;   // cells per world unit
+uniform float u_phWet;
+vec3 photoBack(vec3 d) {
+  float y = clamp(d.y * 0.75 + 0.5, 0.0, 1.0);
+  vec3 c = mix(toLin(u_phBot), toLin(u_phTop), smoothstep(0.05, 0.95, y));
+  if (u_phBokeh <= 0.0) return c / u_brightness;
+  vec2 a = vec2(atan(d.x, -d.z), asin(clamp(d.y, -1.0, 1.0)));
+  for (int k = 0; k < 2; k++) {
+    float cells = k == 0 ? 20.0 : 34.0;   // whole number round the circle: no seam
+    vec2 g = a * cells / 6.2831853 + (k == 0 ? 0.0 : 0.37), id = floor(g);
+    id.x = mod(id.x, cells);
+    vec2 h = hash22(id + 17.3 * float(k + 1)), h2 = hash22(id + 91.7 + 5.0 * float(k));
+    float r = (0.2 + 0.24 * h2.x) * u_phDisc;
+    float q = length((fract(g) - 0.5 - (h - 0.5) * max(0.0, 1.0 - 2.0 * r)) * vec2(cos(a.y), 1.0)) / r;
+    float disc = (1.0 - smoothstep(0.86, 1.0, q)) * (0.72 + 0.28 * smoothstep(0.5, 0.92, q));
+    c += disc * step(0.45, h2.y) * (0.25 + h.y) * u_phBokeh * (k == 0 ? 0.5 : 0.32) * (toLin(u_phTop) + 0.03);
+  }
+  return c / u_brightness;   // the colours you pick are the colours you see, whatever the exposure
+}
+float skinNoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  vec4 a = vec4(hash13(i), hash13(i + vec3(1, 0, 0)), hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)));
+  vec4 b = vec4(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1)));
+  a = mix(a, b, f.z); vec2 m = mix(a.xz, a.yw, f.x); return mix(m.x, m.y, f.y);
+}
+#endif
+
 vec3 skyLight(vec3 d) {
   if (u_envMode > 0) return toLin(envDir(d, 2.0)) * u_ptSky;
+#ifdef HAS_PHOTO
+  float up = d.y * 0.5 + 0.5;
+  return (mix(toLin(u_phBot), toLin(u_phTop), up) + toLin(u_ptSkyColor) * up * up) * u_ptSky;
+#endif
   return toLin(u_ptSkyColor) * mix(0.12, 1.0, d.y * 0.5 + 0.5) * u_ptSky;
 }
 
+vec3 backdrop(vec3 rd, vec2 screenUv) {
+#ifdef HAS_PHOTO
+  if (u_envMode == 0) return photoBack(rd);
+#endif
+  return toLin(u_envMode > 0 ? envBackground(rd, screenUv) : u_bgColor);
+}
+
+#ifdef ONE_MAP
+// The same tracer as one loop with a single map() call (1.11.0): camera ray, normal, shadow ray and bounces take turns.
+// Direct3D pastes the formula in at every call, so this builds many times faster, and pixels on different bounces
+// don't wait for each other.
 void main() {
   vec3 ro, rd; vec2 pix, screenUv;
   primaryRay(ro, rd, pix, screenUv);
   g_pix = pix; g_cnt = 0.0;
 
-  vec3 bgPrimary = toLin(u_envMode > 0 ? envBackground(rd, screenUv) : u_bgColor);
+  vec3 bgPrimary = backdrop(rd, screenUv);
+  vec3 acc = vec3(0.0), thr = vec3(1.0), lightCol = toLin(u_lightColor) * u_ptSun;
+  float tPrimary = -1.0, eps0 = 0.0003 / u_detail;
+  float metal = u_ptMetal, rough = u_ptRough;
+  int ph = 0, k = 0, b = 0, steps = 0, li = 0;   // ph: 0 march, 1 normal, 2 shadow ray to light li, 3 next bounce, 4 next light
+  bool noShadow = false; vec3 lCol = lightCol;
+  float t = 0.0, m_lo = 0.0, m_hi = -1.0, trap = 0.0, eN = 0.0, st = 0.0, ld = 0.0, ndl = 0.0;
+#ifdef HAS_PHOTO
+  vec3 thruDir = vec3(0.0); float thruLen = 0.0; int thru = 0;   // ph 5: does light come through here?
+#endif
+  vec3 p = vec3(0.0), n = vec3(0.0), kv = vec3(0.0), l = vec3(0.0), albedo = vec3(0.0), fres = vec3(0.0);
+  for (int i = 0; i < 9000; i++) {
+    vec3 q = ro + rd * t;
+    if (ph == 1) {
+      kv = k == 0 ? vec3(1.0, -1.0, -1.0) : k == 1 ? vec3(-1.0, -1.0, 1.0) : k == 2 ? vec3(-1.0, 1.0, -1.0) : vec3(1.0);
+      q = p + kv * eN;
+    } else if (ph == 2) q = p + n * eN * 2.0 + l * st;
+#ifdef HAS_PHOTO
+    else if (ph == 5) q = p + thruDir * thruLen;
+#endif
+    float tr;
+    float d = map(q, tr), dc = clearance(d);
+    if (ph == 0) {
+      float e = eps0 * (1.0 + t * 0.1);
+#ifdef HIT_PIX
+      e = max(e, t * HIT_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+      bool hit = false, miss = false;
+#ifdef HIT_REFINE
+      if (dc < e && t - m_lo > 0.25 * e) { m_hi = t; t = 0.5 * (m_lo + t); }
+      else if (dc >= e && m_hi - t > 0.25 * e) { m_lo = t; t = 0.5 * (t + m_hi); }
+      else if (dc < e || m_hi > 0.0) hit = true;
+#else
+      if (dc < e) hit = true;
+#endif
+      else {
+        m_lo = t; t += marchStep(d) * (b > 0 ? 1.6 : 1.0); steps++;   // light that has bounced doesn't need the fine steps
+        if (t > u_maxDist) miss = true;
+#if defined(HAS_BOUND) && !defined(HAS_REP)
+        else if (leftBound(u_objInv * (ro + rd * t - u_objPos) / u_objScale, u_objInv * rd)) miss = true;
+#endif
+        else if (steps >= marchBudget()) { if (u_missAsHit) hit = true; else miss = true; }
+      }
+      if (miss) { acc += thr * (b == 0 ? bgPrimary : skyLight(rd)); break; }
+      if (hit) {
+        if (b == 0) tPrimary = t;
+        p = ro + rd * t; trap = tr; n = vec3(0.0); k = 0; ph = 1;
+        eN = 0.0004 * (1.0 + t * 0.1) / u_detail;
+#ifdef NORMAL_PIX
+        eN = max(eN, t * NORMAL_PIX / (u_lens * min(u_resolution.x, u_resolution.y)));
+#endif
+#ifdef NORMAL_MIN
+        eN = max(eN, NORMAL_MIN);
+#endif
+      }
+    } else if (ph == 1) {
+      n += kv * dc; k++;
+      if (k == 4) {
+        n = normalize(n);
+        albedo = toLin(palette(trap * 0.4 + u_colorShift * 10.0));
+        acc += thr * albedo * u_ptEmit * exp(-trap * 4.0);
+        if (dot(n, rd) > 0.0) n = -n;
+        vec3 F0 = mix(vec3(0.04), albedo, metal);
+        fres = F0 + (1.0 - F0) * pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+        li = 0; ph = 4;
+#ifdef HAS_PHOTO
+        metal = u_ptMetal; rough = u_ptRough;
+        if (b == 0 && u_phSkin > 0.0) {
+          vec3 sp = p * u_phSkinF; vec2 h = vec2(0.35, 0.0);
+          float s0 = skinNoise(sp) + 0.5 * skinNoise(sp * 2.7);
+          vec3 g = vec3(skinNoise(sp + h.xyy) + 0.5 * skinNoise((sp + h.xyy) * 2.7), skinNoise(sp + h.yxy) + 0.5 * skinNoise((sp + h.yxy) * 2.7), skinNoise(sp + h.yyx) + 0.5 * skinNoise((sp + h.yyx) * 2.7)) - s0;
+          vec3 nb = normalize(n - (g - n * dot(g, n)) * u_phSkin * 0.9);
+          if (dot(nb, rd) < -0.02) n = nb;
+          albedo *= 1.0 + (s0 - 0.75) * 0.35 * u_phSkin;
+        }
+        if (u_phWet > 0.0) {   // a thin film: glossier, and slightly deeper colour
+          rough = mix(rough, 0.1, u_phWet * (1.0 - metal));
+          fres = max(fres, vec3((0.04 + 0.96 * pow(1.0 - max(dot(n, -rd), 0.0), 5.0)) * (1.0 + 0.8 * u_phWet)));
+          fres = min(fres, vec3(1.0));
+        }
+        if (u_phGlow > 0.0 && b < 3 && rnd() < 0.5 * min(u_phGlow, 1.0) * (1.0 - metal)) {
+          thruDir = cosineDir(-n); thruLen = -log(max(rnd(), 1e-4)) * u_phDeep + eN * 6.0; thru = 1; ph = 5;
+        }
+#endif
+      }
+    }
+#ifdef HAS_PHOTO
+    else if (ph == 5) {
+      // Two tries, the second nearer. Outside again on the far side: light arriving there reaches this point, coloured
+      // by the way through. Otherwise this path is an ordinary diffuse one.
+      ph = 4;
+      if (dc > eN * 4.0) {
+        p += thruDir * thruLen; n = thruDir;
+        albedo = mix(pow(max(albedo, vec3(0.0)), vec3(0.75)), toLin(u_phFlesh), 0.35) * exp(-thruLen / u_phDeep * (1.0 - toLin(u_phFlesh)) * 0.35) * max(1.0, u_phGlow);
+        metal = 0.0; rough = 1.0; fres = vec3(0.0);
+      } else if (thru == 1) { thru = 2; thruLen = thruLen * 0.35 + eN * 6.0; ph = 5; }
+    }
+#endif
+    else {
+      steps++;
+      if (dc < eN && !noShadow) { li++; ph = 4; }
+      else {
+        st += marchStep(d) * (b > 0 ? 1.6 : 1.0);
+        bool lit = noShadow || st > ld || steps >= u_maxSteps;
+#if defined(HAS_BOUND) && !defined(HAS_REP)
+        lit = lit || leftBound(u_objInv * (p + l * st - u_objPos) / u_objScale, u_objInv * l);
+#endif
+        if (lit) {
+          float shin = 2.0 / max(rough * rough, 0.002);
+          vec3 diffW = albedo * (1.0 - metal) * (1.0 - fres);
+          vec3 specW = fres * pow(max(dot(reflect(rd, n), l), 0.0), shin) * (shin + 2.0) * 0.125;
+          acc += thr * (diffW + specW) * ndl * lCol;
+          li++; ph = 4;
+        }
+      }
+    }
+    if (ph == 4) {   // next-event estimation: one shadow ray to a random point on each light's sphere
+      ph = 3;
+#ifdef HAS_XLIGHTS
+      for (int a = 0; a < 3; a++) {
+        if (ph != 3 || li > 2) break;
+        if (li == 0 || (li == 1 ? u_lOn.x : u_lOn.y) > 0.5) {
+          vec3 toL = (li == 0 ? u_lightPos : xLightPos(li - 1)) + randomSphere() * u_ptLightSize - p;
+          ld = length(toL); l = toL / ld; ndl = dot(n, l);
+          noShadow = li > 0 && (li == 1 ? u_lShadow.x : u_lShadow.y) < 0.5;
+          lCol = li == 0 ? lightCol : toLin(xLightCol(li - 1)) * u_ptSun;
+          if (ndl > 0.0) ph = 2;
+        }
+        if (ph == 3) li++;
+      }
+#else
+      if (li == 0) {
+        vec3 toL = u_lightPos + randomSphere() * u_ptLightSize - p;
+        ld = length(toL); l = toL / ld; ndl = dot(n, l);
+        if (ndl > 0.0) ph = 2;
+      }
+#endif
+      st = eN * 8.0; steps = 0;
+    }
+    if (ph == 3) {   // choose the next bounce lobe
+      if (++b > u_ptBounces) break;
+      float pSpec = clamp(dot(fres, vec3(0.3333)) * (1.0 - 0.5 * rough) + 0.5 * metal, 0.05, 0.95);
+      vec3 nd;
+      if (rnd() < pSpec) {
+        nd = normalize(reflect(rd, n) + randomSphere() * rough);
+        if (dot(nd, n) <= 0.0) break;
+        thr *= fres / pSpec;
+      } else {
+        nd = cosineDir(n);
+        thr *= albedo * (1.0 - metal) * (1.0 - fres) / (1.0 - pSpec);
+      }
+      if (b >= 3) {
+        float qr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 1.0);
+        if (rnd() > qr) break;
+        thr /= qr;
+      }
+      ro = p + n * eN * 3.0; rd = nd;
+      t = 0.0; m_lo = 0.0; m_hi = -1.0; steps = 0; ph = 0;
+    }
+  }
+
+  vec3 col = acc;
+  if (tPrimary > 0.0) {
+    vec3 fogCol = (u_envMode > 0 && u_envFog) ? bgPrimary : toLin(u_bgColor);
+    col = mix(col, fogCol, 1.0 - exp(-u_fog * tPrimary * 0.1));
+  }
+  col *= u_brightness * vignetteAt(screenUv);
+  float m = max(col.r, max(col.g, col.b));
+  if (m > u_ptClamp) col *= u_ptClamp / m; // firefly clamp
+  gl_FragColor = vec4(accumulate(col), 1.0);
+}
+#else
+void main() {
+  vec3 ro, rd; vec2 pix, screenUv;
+  primaryRay(ro, rd, pix, screenUv);
+  g_pix = pix; g_cnt = 0.0;
+
+  vec3 bgPrimary = backdrop(rd, screenUv);
   vec3 acc = vec3(0.0), thr = vec3(1.0);
   float tPrimary = -1.0;
   bool primaryGround = false;
@@ -1290,6 +1708,7 @@ void main() {
   gl_FragColor = vec4(accumulate(col), 1.0);
 }
 #endif
+#endif
 
 #if RENDER_MODE == 2
 // ═══ Volumetric glow ═══════════════════════════════════════════════════════
@@ -1328,8 +1747,9 @@ void main() {
     vec3 p = ro + rd * t;
     float trap;
     float d = map(p, trap);
-    float dens = u_volDensity * exp(-max(d, 0.0) / u_volThick);
     float dt = clamp(d * 0.5, u_volStepMin, 1.0);
+    d = clearance(d);
+    float dens = u_volDensity * exp(-max(d, 0.0) / u_volThick);
     if (dens > 1e-4) {
       vec3 c = palette(trap * 0.4 + u_colorShift * 10.0);
       float lit = 1.0;
@@ -1337,7 +1757,7 @@ void main() {
         // Cheap self-shadowing: does the density fall off toward the light?
         vec3 l = normalize(u_lightPos - p);
         float tr2;
-        float d2 = map(p + l * u_volThick * 4.0, tr2);
+        float d2 = clearance(map(p + l * u_volThick * 4.0, tr2));
         lit = mix(1.0, clamp(0.25 + (d2 - d) / (u_volThick * 4.0), 0.05, 1.5), u_volLight);
       }
       float a = 1.0 - exp(-dens * dt);
@@ -1372,7 +1792,10 @@ export function fractalFrag(spec = {}, opts = {}) {
     + (o.xl ? '#define HAS_XLIGHTS\n' : '')
     + (o.rep ? '#define HAS_REP\n' : '')
     + (o.dz ? '#define DEEP_ZOOM\n' : '')
-    + (o.es ? '#define HAS_EXPSM\n' : '');
+    + (o.es ? '#define HAS_EXPSM\n' : '')
+    + (o.ng ? '#define NO_GROUND\n' : '')
+    + (o.ph && (o.mode | 0) === 1 ? '#define HAS_PHOTO\n' : '')
+    + (o.ng && !o.mat && !o.dz && (o.mode | 0) < 2 ? '#define ONE_MAP\n' : '');
   return head + PRELUDE + '// ── formula ──\n' + F.glsl.uniforms + '\n' + COMMON + CORE_GLOBALS + F.glsl.source(f) + TAIL;
 }
 

@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = mkdtempSync(join(tmpdir(), 'organon-app-'));
 cpSync(join(ROOT, 'template'), APP, { recursive: true });
-symlinkSync(ROOT, join(APP, 'core'), 'dir');
+symlinkSync(ROOT, join(APP, 'core'), 'junction');
 const imp = p => import(pathToFileURL(join(APP, p)).href);
 
 let pass = 0, fail = 0;
@@ -205,6 +205,20 @@ section('simple view');
   const { readFileSync } = await import('node:fs');
   const kit = readFileSync(join(ROOT, 'kit/snicker-kit.js'), 'utf8');
   ok(/opts\.levels/.test(kit) && /'top\.theme', 'top\.shelf', 'top\.full', 'top\.help'/.test(kit), 'the kit copy has the setups, with Theme, Shelf, Fullscreen and Help always in Simple');
+}
+
+// ── Photo Look (1.13.0, 1.14.0) ──
+{
+  const Ph = await imp('core/engine/photo.js'), P = await imp('core/engine/params.js'), v = { ...D, deepZoom: true, dist: D.dist }, o = Ph.photoValues(v), w = { ...v, ...o };
+  for (const id in o) {
+    const p = P.PARAM_BY_ID.get(id);
+    ok(p && P.coerce(p, o[id]) === o[id], `photo sets a valid ${id}`);
+    ok(Ph.PHOTO_KEYS.includes(id) || ['dist', 'targetX', 'targetY', 'targetZ'].includes(id), `photo can put ${id} back`);
+  }
+  ok(w.dist < v.dist && Math.abs(Ph.focusDistance(w) - w.focalDist) < 1e-6, 'photo moves in, with the subject in focus');
+  const sp = specOf(sceneUniforms(w)), src = fractalFrag(sp);
+  ok(/\|ng\|ph$/.test(specKey(sp)) && src.includes('#define HAS_PHOTO') && src.includes('#define ONE_MAP'), 'a photo uses the one-loop tracer, lean formula or not');
+  ok(!fractalFrag(specOf(sceneUniforms({ ...D, renderMode: 1 }))).includes('#define HAS_PHOTO') && !specKey(specOf(sceneUniforms(w), 0)).includes('ph'), 'and nothing else does');
 }
 
 rmSync(APP, { recursive: true, force: true });
