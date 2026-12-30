@@ -1,4 +1,4 @@
-# Organon v1.14.0
+# Organon v1.14.1
 
 **Organon** (ὄργανον, Greek for "instrument") is the shared engine behind Brad's 3D fractal explorers: [Kyma](https://github.com/snicker02/Kyma) (Amazing Surf) and [Eidos](https://github.com/snicker02/Eidos) (Kaleidoscopic IFS). It is a progressive WebGL1 raymarcher plus the app shell around it. It has no dependencies and no build step.
 
@@ -130,6 +130,7 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 - **1.3.0** (Dec 2026): opt-in shader defines for formulas whose DE is only a loose bound away from the surface (`STRANDED_AS_MISS`, `VOL_BY_LENGTH` / `VOL_LEN_K`, `SHADOW_HARD`; see the formula contract). With none of them defined, the generated shader is unchanged, so Kyma, Eidos and Pyxis render identically.
 - **1.4.0** (Dec 2026): opt-in `NORMAL_PIX` (normals over at least k pixels), for the surface and path-traced modes. With it undefined the shader is unchanged.
 - **1.5.0** (Dec 2026): opt-in `HIT_PIX` (hit the level set k pixels out). With it undefined the shader is unchanged.
+- **1.14.1** (Dec 2026): Credits section for Krzysztof Marczak (Mandelbulber); the template's credit line names him. No code changes.
 - **1.14.0** (Dec 2026): Photo Look works for every formula: Photo programs use the one-loop tracer whether or not the formula is `lean`, and draw in time-sized bands. Presets picked while Photo is on start from the normal look. 1.9.0 to 1.13.0 were first made in Borderland's copy.
 - **1.13.0** (Dec 2026): Photo Look (`photo`, `ph*` params; `engine/photo.js`; `HAS_PHOTO` in `glsl.js`): backdrop with out-of-focus lights, light through thin parts, surface grain, wet sheen, film grain, focus that follows the subject and a light meter. Light through thin parts and the surface need the one-loop tracer (`lean: true`, no ground or materials). Compiled in only while Photo is on.
 - **1.12.0** (Dec 2026): lights can be moved in the view (`ui/lights.js`, param `showLights`): drag a handle, click to place, colours and on/off in a small bar, by mouse, touch or arrow keys. It replaces the light markers, and *Click on View* uses it. `ONE_MAP` now covers Light 2 and 3, in the surface and path-traced modes.
@@ -146,6 +147,10 @@ Organon uses semantic versioning. A minor version adds to the contract and a maj
 - **1.7.1** (Dec 2026): fix: with the snicker-kit the viewer was black. The stage's size containment collapsed it to 0 px tall inside the kit's view; it now fills the view. The key-hint strip is hidden there (it sat under the palettes; the kit's Help lists the keys).
 - **1.7.0** (Dec 2026): **snicker-kit**. When the app's `index.html` loads the shared snicker02 desktop controls (`https://snicker02.github.io/snicker-kit.js` + `.css`), every panel group becomes a kit section: a floating palette beside the viewer on desktop, a tab under it on phones (`ui/kitglue.js`). The kit's top bar has Open (project), Export (any size, through the tiled multi-sample renderer), Undo / Redo, Random (Rebirth), Reset, Record Video and Shelf; each control's ↺ stays inside its field. Without the kit, the docks and phone tabs work as before. Gated controls now also set `hidden`.
 - **1.6.0** (Dec 2026): formula texture on unit 4 (`ctx.setFormulaTexture`, `ctx.redraw`) and the opt-in `NORMAL_MIN`. Apps that use neither render identically. Unit 4 is bound to nothing for them.
+
+## Credits
+
+- **Krzysztof Marczak** and contributors for [Mandelbulber](https://github.com/buddhi1980/mandelbulber2). Organon's `.fract` import, rotation order (`fractalRotation`, `fractalAnglesFor`), fold colouring and several renderer features follow Mandelbulber; the maths is re-implemented, not the GPL code. Every app on Organon credits him in its credit line and README.
 
 ## License
 

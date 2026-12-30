@@ -29,7 +29,7 @@ import { setupLights } from './ui/lights.js';
 import { PresetGallery, buildBar } from './ui/simple.js';
 import { proceduralTexture, imageTexture, TEX_KEYS } from './engine/textures.js';
 
-export const ENGINE_VERSION = '1.14.0';
+export const ENGINE_VERSION = '1.14.1';
 export const VERSION = F.version;
 const BRAND = brand();
 const FILE = BRAND.filePrefix;
